@@ -1,0 +1,17 @@
+name: "代码审查工作流"
+description: "自动代码审查：扫描 → 风格检查 + 安全审计 → 汇总报告"
+steps:
+  - id: scan
+    prompt: "扫描项目中的 Python 文件，列出所有文件路径"
+
+  - id: lint
+    prompt: "对扫描结果进行代码风格检查，找出不符合 PEP8 的地方"
+    depends_on: [scan]
+
+  - id: security
+    prompt: "对扫描结果进行安全审计，找出潜在的安全漏洞"
+    depends_on: [scan]
+
+  - id: report
+    prompt: "汇总 lint 和 security 的结果，生成最终报告"
+    depends_on: [lint, security]

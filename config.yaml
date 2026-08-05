@@ -1,0 +1,133 @@
+# Supervisor Agent 配置
+
+tools:
+  claude_code:
+    enabled: true
+    command: "claude"
+    args: ["-p"]
+    capabilities: ["coding", "debug", "review", "security", "general"]
+    priority: 1
+    timeout: 300
+
+  codex:
+    enabled: true
+    command: "codex"
+    args: ["exec"]
+    capabilities: ["coding", "review", "debug"]
+    priority: 2
+    timeout: 300
+
+  opencode:
+    enabled: true
+    command: "opencode"
+    args: ["run"]
+    capabilities: ["coding", "general"]
+    priority: 3
+    timeout: 300
+
+  workbuddy:
+    enabled: true
+    type: "auto"
+    working_dir: "C:/Users/k/.workbuddy/workspace"
+    mcp_url: "http://127.0.0.1:51552/mcp"
+    capabilities: ["coding", "debug", "review", "general"]
+    priority: 4
+    timeout: 600
+
+security:
+  rules:
+    # 阻断规则 — 必须用户审批
+    - pattern: "rm\\s+(-rf?\\s+)?/"
+      action: "block"
+      description: "删除根目录"
+    - pattern: "rm\\s+(-rf?\\s+)?/etc"
+      action: "block"
+      description: "删除 /etc"
+    - pattern: "rm\\s+(-rf?\\s+)?/home"
+      action: "block"
+      description: "删除 /home"
+    - pattern: "chmod\\s+777\\s+"
+      action: "block"
+      description: "文件权限设为 777"
+    - pattern: "chown\\s+"
+      action: "block"
+      description: "修改文件所有者"
+    - pattern: "del\\s+/[sf]"
+      action: "block"
+      description: "删除系统文件"
+    - pattern: "format\\s+"
+      action: "block"
+      description: "格式化磁盘"
+    - pattern: "dd\\s+if="
+      action: "block"
+      description: "dd 写入磁盘"
+    - pattern: ">\\s+/dev/"
+      action: "block"
+      description: "写入设备文件"
+    - pattern: ":(){ :\\|:& };:"
+      action: "block"
+      description: "Fork 炸弹"
+    - pattern: "wget\\s+.*\\|\\s*bash"
+      action: "block"
+      description: "管道下载到 bash"
+    - pattern: "curl\\s+.*\\|\\s*(bash|sh)"
+      action: "block"
+      description: "curl 管道到 shell"
+    - pattern: "sudo\\s+"
+      action: "block"
+      description: "sudo 提权操作"
+    - pattern: "passwd\\s+"
+      action: "block"
+      description: "修改密码"
+    - pattern: "useradd\\s+"
+      action: "block"
+      description: "添加用户"
+    - pattern: "usermod\\s+"
+      action: "block"
+      description: "修改用户"
+    - pattern: "apt\\s+install\\s+-y"
+      action: "block"
+      description: "静默安装软件包"
+    - pattern: "pip\\s+install"
+      action: "warn"
+      description: "安装 Python 包"
+    - pattern: "npm\\s+install\\s+-g"
+      action: "block"
+      description: "全局安装 npm 包"
+    - pattern: "rm\\s+(-rf?\\s+)?\\."
+      action: "warn"
+      description: "删除当前目录文件"
+    - pattern: "mv\\s+.*\\s+/"
+      action: "block"
+      description: "移动文件到根目录"
+    - pattern: "iptables\\s+"
+      action: "block"
+      description: "修改防火墙规则"
+    - pattern: "ufw\\s+"
+      action: "block"
+      description: "修改防火墙规则"
+    - pattern: "ssh-keygen\\s+"
+      action: "block"
+      description: "生成 SSH 密钥"
+    - pattern: "openssl\\s+"
+      action: "warn"
+      description: "执行 OpenSSL 操作"
+    - pattern: "systemctl\\s+"
+      action: "block"
+      description: "管理系统服务"
+    - pattern: "service\\s+"
+      action: "block"
+      description: "管理系统服务"
+
+  # 始终允许的文件操作路径
+  allowed_paths:
+    - "C:/Users/k/supervisor"
+    - "C:/Users/k/projects"
+    - "C:/Users/k/Desktop"
+    - "C:/Users/k/Documents"
+
+supervisor:
+  max_retries: 3
+  escalation_threshold: 2
+  work_dir: "C:/Users/k/supervisor/workspace"
+  log_dir: "C:/Users/k/supervisor/logs"

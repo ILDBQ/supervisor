@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Supervisor v2 Monitor</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+        .status-completed { background: #22c55e; }
+        .status-failed { background: #ef4444; }
+        .status-running { background: #3b82f6; animation: pulse 1.5s infinite; }
+        .status-pending { background: #eab308; }
+        .status-accepted { background: #22c55e; }
+        .status-ready_for_review { background: #a855f7; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+    </style>
+</head>
+<body class="bg-gray-50">
+    <div class="max-w-6xl mx-auto p-6">
+        <h1 class="text-2xl font-bold mb-6">Supervisor v2 Monitor</h1>
+
+        <!-- Stats -->
+        <div class="grid grid-cols-5 gap-4 mb-6">
+            <div class="bg-white rounded-lg shadow p-4">
+                <div class="text-sm text-gray-500">Total</div>
+                <div class="text-2xl font-bold" id="stat-total">{{ stats.total }}</div>
+            </div>
+            <div class="bg-white rounded-lg shadow p-4 border-l-4 border-green-500">
+                <div class="text-sm text-gray-500">Accepted</div>
+                <div class="text-2xl font-bold text-green-600" id="stat-completed">{{ stats.completed }}</div>
+            </div>
+            <div class="bg-white rounded-lg shadow p-4 border-l-4 border-red-500">
+                <div class="text-sm text-gray-500">Failed</div>
+                <div class="text-2xl font-bold text-red-600" id="stat-failed">{{ stats.failed }}</div>
+            </div>
+            <div class="bg-white rounded-lg shadow p-4 border-l-4 border-blue-500">
+                <div class="text-sm text-gray-500">Running</div>
+                <div class="text-2xl font-bold text-blue-600" id="stat-running">{{ stats.running }}</div>
+            </div>
+            <div class="bg-white rounded-lg shadow p-4 border-l-4 border-purple-500">
+                <div class="text-sm text-gray-500">Pending Review</div>
+                <div class="text-2xl font-bold text-purple-600" id="stat-pending-review">{{ stats.pending_review }}</div>
+            </div>
+        </div>
+
+        <!-- Tasks -->
+        <div class="bg-white rounded-lg shadow">
+            <div class="px-4 py-3 border-b font-semibold">Recent Tasks</div>
+            <div class="p-4">
+                {% if tasks %}
+                <table class="w-full text-sm">
+                    <thead>
+                        <tr class="text-left text-gray-500">
+                            <th class="pb-2">ID</th>
+                            <th class="pb-2">Goal</th>
+                            <th class="pb-2">Status</th>
+                            <th class="pb-2">Created</th>
+                            <th class="pb-2">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for t in tasks %}
+                        <tr class="border-t hover:bg-gray-50">
+                            <td class="py-2 font-mono text-xs">{{ t.id[:8] }}</td>
+                            <td class="py-2">{{ t.goal[:50] }}{% if t.goal|length > 50 %}...{% endif %}</td>
+                            <td class="py-2">
+                                <span class="status-dot status-{{ t.status.value }}"></span>
+                                {{ t.status.value }}
+                            </td>
+                            <td class="py-2 text-gray-500 text-xs">{{ t.created_at.strftime('%H:%M:%S') }}</td>
+                            <td class="py-2">
+                                {% if t.status.value == 'ready_for_review' %}
+                                <a href="/v2" class="text-blue-600 hover:underline text-xs">验收</a>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                {% else %}
+                <p class="text-gray-400 text-center py-8">No tasks yet. Run: <code class="bg-gray-100 px-2 py-1 rounded">python -m cli.main --v2 run "your goal"</code></p>
+                {% endif %}
+            </div>
+        </div>
+
+        <!-- Event Log -->
+        <div class="bg-white rounded-lg shadow mt-6">
+            <div class="px-4 py-3 border-b font-semibold">Event Log</div>
+            <div class="p-4">
+                <pre id="event-log" class="text-xs font-mono bg-gray-900 text-green-400 p-4 rounded h-48 overflow-y-auto">Waiting for events...</pre>
+            </div>
+        </div>
+
+        <p class="text-center text-gray-400 text-xs mt-8">Supervisor v2 Monitor — Live updates via WebSocket</p>
+    </div>
+
+    <script>
+    // WebSocket 连接
+    let ws = null;
+    function connect() {
+        ws = new WebSocket('ws://' + location.host + '/v2/ws');
+        ws.onmessage = function(e) {
+            const data = JSON.parse(e.data);
+            if (data.type === 'pong') return;
+            addEvent(data.type, data.data);
+        };
+        ws.onclose = function() { setTimeout(connect, 3000); };
+    }
+
+    function addEvent(type, data) {
+        const log = document.getElementById('event-log');
+        if (!log) return;
+        const time = new Date().toLocaleTimeString();
+        const text = JSON.stringify(data || {});
+        log.innerHTML += `[${time}] ${type} ${text.substring(0, 120)}\n`;
+        log.scrollTop = log.scrollHeight;
+    }
+
+    // 加载历史事件
+    async function loadEvents() {
+        try {
+            const r = await fetch('/v2/api/events');
+            const events = await r.json();
+            const log = document.getElementById('event-log');
+            log.innerHTML = '';
+            events.forEach(e => {
+                log.innerHTML += `[${e.timestamp ? new Date(e.timestamp*1000).toLocaleTimeString() : ''}] ${e.event} ${JSON.stringify(e.data||{}).substring(0, 120)}\n`;
+            });
+            log.scrollTop = log.scrollHeight;
+        } catch(e) {}
+    }
+
+    // 定时刷新统计
+    async function refresh() {
+        try {
+            const r = await fetch('/v2/api/stats');
+            const data = await r.json();
+            document.getElementById('stat-total').textContent = data.total || 0;
+            document.getElementById('stat-completed').textContent = data.completed || 0;
+            document.getElementById('stat-failed').textContent = data.failed || 0;
+            document.getElementById('stat-running').textContent = data.running || 0;
+            document.getElementById('stat-pending-review').textContent = data.pending_review || 0;
+        } catch(e) {}
+    }
+
+    connect();
+    loadEvents();
+    setInterval(refresh, 10000);
+    </script>
+</body>
+</html>

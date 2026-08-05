@@ -1,0 +1,207 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+
+{% block content %}
+<!-- 任务创建表单 -->
+<div class="bg-white rounded-lg shadow mb-6 p-4">
+    <form id="taskForm" class="flex gap-3 items-end" onsubmit="createTask(event)">
+        <div class="flex-1">
+            <label class="text-xs text-gray-500 mb-1 block">任务描述</label>
+            <input type="text" id="promptInput" placeholder="输入任务描述，如：写一个 Python 端口扫描器"
+                   class="w-full border rounded px-3 py-2 text-sm" required>
+        </div>
+        <div>
+            <label class="text-xs text-gray-500 mb-1 block">指定工具（可选）</label>
+            <select id="agentSelect" class="border rounded px-3 py-2 text-sm">
+                <option value="">自动分配</option>
+                {% for a in agents %}
+                <option value="{{ a.name }}">{{ a.display_name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <button type="submit" class="bg-blue-600 text-white px-5 py-2 rounded text-sm hover:bg-blue-700">
+            运行
+        </button>
+    </form>
+    <div id="taskResult" class="hidden mt-2 text-sm"></div>
+</div>
+
+<!-- 统计卡片 -->
+<div class="grid grid-cols-5 gap-4 mb-6">
+    <div class="bg-white rounded-lg shadow p-4">
+        <div class="text-sm text-gray-500">Total</div>
+        <div class="text-2xl font-bold" id="stat-total">{{ summary.total }}</div>
+    </div>
+    <div class="bg-white rounded-lg shadow p-4 border-l-4 border-green-500">
+        <div class="text-sm text-gray-500">Completed</div>
+        <div class="text-2xl font-bold text-green-600" id="stat-completed">{{ summary.completed }}</div>
+    </div>
+    <div class="bg-white rounded-lg shadow p-4 border-l-4 border-red-500">
+        <div class="text-sm text-gray-500">Failed</div>
+        <div class="text-2xl font-bold text-red-600" id="stat-failed">{{ summary.failed }}</div>
+    </div>
+    <div class="bg-white rounded-lg shadow p-4 border-l-4 border-blue-500">
+        <div class="text-sm text-gray-500">Running</div>
+        <div class="text-2xl font-bold text-blue-600" id="stat-running">{{ summary.running }}</div>
+    </div>
+    <div class="bg-white rounded-lg shadow p-4 border-l-4 border-yellow-500">
+        <div class="text-sm text-gray-500">Awaiting</div>
+        <div class="text-2xl font-bold text-yellow-600" id="stat-awaiting">{{ summary.awaiting_user }}</div>
+    </div>
+</div>
+
+<div class="grid grid-cols-3 gap-6">
+    <!-- Agents -->
+    <div class="bg-white rounded-lg shadow">
+        <div class="px-4 py-3 border-b font-semibold">Agents</div>
+        <div class="p-4" id="agents-panel">
+            {% for a in agents %}
+            <div class="flex items-center justify-between py-2 border-b last:border-0">
+                <div>
+                    <div class="font-medium">{{ a.display_name }}</div>
+                    <div class="text-xs text-gray-500">{{ a.capabilities | join(", ") }}</div>
+                </div>
+                <div class="flex items-center gap-2">
+                    <span class="text-sm {% if a.load > 0 %}text-blue-600{% else %}text-gray-400{% endif %}">
+                        load: {{ a.load }}
+                    </span>
+                    <span class="status-dot status-completed"></span>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <!-- Recent Tasks -->
+    <div class="col-span-2 bg-white rounded-lg shadow">
+        <div class="px-4 py-3 border-b font-semibold flex justify-between">
+            <span>Recent Tasks</span>
+            <a href="/tasks" class="text-sm text-blue-600 hover:underline">View all</a>
+        </div>
+        <div class="p-4" id="tasks-panel">
+            {% if tasks %}
+            <table class="w-full text-sm">
+                <thead>
+                    <tr class="text-left text-gray-500">
+                        <th class="pb-2">ID</th>
+                        <th class="pb-2">Prompt</th>
+                        <th class="pb-2">Agent</th>
+                        <th class="pb-2">Status</th>
+                    </tr>
+                </thead>
+                <tbody id="tasks-body">
+                    {% for t in tasks %}
+                    <tr class="border-t hover:bg-gray-50 cursor-pointer"
+                        onclick="window.location='/tasks/{{ t.id }}'">
+                        <td class="py-2 font-mono text-xs">{{ t.id[:8] }}</td>
+                        <td class="py-2">{{ t.prompt[:50] }}{% if t.prompt|length > 50 %}...{% endif %}</td>
+                        <td class="py-2 text-gray-500">{{ t.agent or "-" }}</td>
+                        <td class="py-2">
+                            <span class="status-dot status-{{ t.status.value }}"></span>
+                            {{ t.status.value }}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <p class="text-gray-400 text-center py-8" id="tasks-empty">No tasks yet</p>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let ws = null;
+
+function connectWebSocket() {
+    ws = new WebSocket('ws://' + location.host + '/ws');
+    ws.onmessage = function(event) {
+        const data = JSON.parse(event.data);
+        if (data.type === 'pong') return;
+        // 收到事件，刷新数据
+        refreshStats();
+        refreshTasks();
+    };
+    ws.onclose = function() {
+        setTimeout(connectWebSocket, 3000);
+    };
+}
+
+async function refreshStats() {
+    const data = await api('/api/summary');
+    if (data) {
+        document.getElementById('stat-total').textContent = data.total || 0;
+        document.getElementById('stat-completed').textContent = data.completed || 0;
+        document.getElementById('stat-failed').textContent = data.failed || 0;
+        document.getElementById('stat-running').textContent = data.running || 0;
+        document.getElementById('stat-awaiting').textContent = data.awaiting_user || 0;
+    }
+}
+
+async function refreshTasks() {
+    const data = await api('/api/tasks?limit=8');
+    if (data) {
+        const tbody = document.getElementById('tasks-body');
+        if (!tbody) return;
+        if (data.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-8 text-gray-400">No tasks yet</td></tr>';
+            return;
+        }
+        tbody.innerHTML = data.map(t => {
+            const statusClass = t.status === 'completed' ? 'completed' :
+                                t.status === 'failed' ? 'failed' :
+                                t.status === 'running' ? 'running' :
+                                t.status === 'awaiting_user' ? 'awaiting' : 'pending';
+            return `<tr class="border-t hover:bg-gray-50 cursor-pointer" onclick="window.location='/tasks/${t.id}'">
+                <td class="py-2 font-mono text-xs">${t.id.slice(0, 8)}</td>
+                <td class="py-2">${t.prompt.slice(0, 50)}${t.prompt.length > 50 ? '...' : ''}</td>
+                <td class="py-2 text-gray-500">${t.agent || '-'}</td>
+                <td class="py-2"><span class="status-dot status-${statusClass}"></span>${t.status}</td>
+            </tr>`;
+        }).join('');
+    }
+}
+
+async function createTask(event) {
+    event.preventDefault();
+    const prompt = document.getElementById('promptInput').value;
+    const agent = document.getElementById('agentSelect').value;
+    const btn = event.target.querySelector('button[type="submit"]');
+    const result = document.getElementById('taskResult');
+
+    btn.disabled = true;
+    btn.textContent = '运行中...';
+    result.className = 'mt-2 text-sm text-blue-600';
+    result.textContent = '正在创建任务...';
+    result.classList.remove('hidden');
+
+    const r = await fetch('/api/tasks', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({prompt, agent}),
+    });
+    const data = await r.json();
+
+    if (data.success) {
+        result.className = 'mt-2 text-sm text-green-600';
+        result.textContent = `任务已创建: ${data.task_id.slice(0, 8)}`;
+        document.getElementById('promptInput').value = '';
+        refreshStats();
+        refreshTasks();
+    } else {
+        result.className = 'mt-2 text-sm text-red-600';
+        result.textContent = data.error || '创建失败';
+    }
+
+    btn.disabled = false;
+    btn.textContent = '运行';
+}
+
+// 连接 WebSocket + 定时刷新
+connectWebSocket();
+setInterval(refreshStats, 10000);
+</script>
+{% endblock %}

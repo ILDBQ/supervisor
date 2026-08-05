@@ -1,0 +1,53 @@
+[project]
+name = "supervisor"
+version = "0.2.0"
+description = "智能多 Agent 监督调度系统 — 监控、调度、安全门禁"
+requires-python = ">=3.11"
+dependencies = [
+    "click>=8.0",
+    "rich>=13.0",
+    "pyyaml>=6.0",
+    # 持久化 (SQLite 内置，PostgreSQL 可选)
+    "sqlalchemy>=2.0",
+]
+
+[project.optional-dependencies]
+# Web UI 运行
+web = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "jinja2>=3.1",
+    "websockets>=12.0",
+    "httpx>=0.27",
+]
+# 测试
+test = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+]
+# Windows 桌面通知
+notify = [
+    "winotify>=1.1",
+]
+# 远程 Worker (mTLS 需要 openssl 系统工具)
+remote = [
+    "httpx>=0.27",
+]
+# PostgreSQL 支持
+postgres = [
+    "psycopg2-binary>=2.9",
+]
+
+[project.scripts]
+supervisor = "cli.main:cli"
+
+[tool.setuptools.packages.find]
+include = ["core*", "worker*", "adapters*", "scheduler*", "utils*", "config*", "cli*", "web*"]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

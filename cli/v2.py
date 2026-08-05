@@ -1,0 +1,399 @@
+"""v2 CLI 命令 — 通过 --v2 标志进入"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+import click
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+from rich.text import Text
+
+console = Console()
+
+
+def _ensure_v2_dir() -> str:
+    """确保 v2 数据目录存在"""
+    v2_dir = Path(os.path.expanduser("~/.supervisor/v2"))
+    for sub in ["workspace", "logs", "data"]:
+        (v2_dir / sub).mkdir(parents=True, exist_ok=True)
+    return str(v2_dir)
+
+
+def _get_v2_runtime():
+    """获取 v2 Runtime 实例"""
+    from core.v2.runtime import V2Runtime
+    return V2Runtime()
+
+
+# ── 命令组 ──────────────────────────────────────
+
+@click.group()
+def v2():
+    """v2 执行路径"""
+    pass
+
+
+@v2.command()
+@click.argument("goal")
+@click.option("--timeout", "-t", default=300, help="超时秒数")
+def run(goal: str, timeout: int):
+    """运行一个目标"""
+    runtime = _get_v2_runtime()
+
+    console.print(Panel(
+        f"[bold]目标:[/bold] {goal[:100]}",
+        title="v2 Run",
+        border_style="cyan",
+    ))
+
+    result = asyncio.run(runtime.run(goal, timeout=timeout))
+
+    # 输出结果
+    console.print(f"\n[bold]Task:[/bold] {result.task_id[:8]}")
+    console.print(f"[bold]Status:[/bold] {result.status}")
+    console.print(f"[bold]Duration:[/bold] {result.duration:.1f}s")
+    console.print(f"[bold]Steps:[/bold] {len(result.steps)}")
+
+    for step in result.steps:
+        status_style = "green" if step["status"] == "succeeded" else "red"
+        icon = "[OK]" if step["status"] == "succeeded" else "[X]"
+        console.print(f"  {icon} [{status_style}]{step['label']}: {step['status']}[/{status_style}]")
+
+    console.print(f"\n[bold]Events:[/bold] {len(result.events)}")
+
+    # 事件表格
+    if result.events:
+        table = Table(box=None, padding=(0, 1))
+        table.add_column("#", style="cyan", width=4)
+        table.add_column("Type", style="yellow", width=20)
+        table.add_column("Data", style="white")
+        for e in result.events[:10]:  # 最多 10 条
+            data_str = str(e.get("data", {}))[:60]
+            table.add_row(str(e["sequence"]), e["event_type"], data_str)
+        console.print(table)
+        if len(result.events) > 10:
+            console.print(f"  ... 还有 {len(result.events) - 10} 条事件")
+
+
+@v2.command()
+def status():
+    """查看 v2 系统状态"""
+    runtime = _get_v2_runtime()
+    tasks = runtime.list_tasks()
+
+    console.print(Panel(
+        "[bold]v2 Runtime Status[/bold]",
+        border_style="cyan",
+    ))
+
+    v2_dir = os.path.expanduser("~/.supervisor/v2")
+    console.print(f"  Data dir: {v2_dir}")
+    console.print(f"  Tasks: {len(tasks)}")
+
+    if tasks:
+        table = Table(title="Recent Tasks")
+        table.add_column("ID", style="cyan")
+        table.add_column("Goal", style="white")
+        table.add_column("Status", style="green")
+        for t in tasks[-5:]:
+            table.add_row(t.id[:8], t.goal[:40], t.status.value)
+        console.print(table)
+
+
+@v2.command()
+@click.argument("task_id")
+def show(task_id: str):
+    """查看 Task 详情"""
+    runtime = _get_v2_runtime()
+    task = runtime.load_task(task_id)
+
+    if not task:
+        console.print(f"[red]Task {task_id} 不存在[/red]")
+        return
+
+    console.print(Panel(
+        f"[bold]ID:[/bold] {task.id}\n"
+        f"[bold]Goal:[/bold] {task.goal}\n"
+        f"[bold]Status:[/bold] {task.status.value}\n"
+        f"[bold]Created:[/bold] {task.created_at.isoformat()}",
+        title="Task Detail",
+        border_style="cyan",
+    ))
+
+
+@v2.command()
+@click.argument("task_id")
+def accept(task_id: str):
+    """验收通过 — READY_FOR_REVIEW → ACCEPTED"""
+    from core.v2.models import Task
+    from core.v2.state_machine import TaskStatus
+
+    runtime = _get_v2_runtime()
+    task = runtime.load_task(task_id)
+
+    if not task:
+        console.print(f"[red]Task {task_id} 不存在[/red]")
+        return
+
+    if task.status != TaskStatus.READY_FOR_REVIEW:
+        console.print(f"[red]Task 当前状态为 {task.status.value}，不能验收[/red]")
+        console.print("只有 READY_FOR_REVIEW 状态的 Task 才能验收")
+        return
+
+    task.transition(TaskStatus.ACCEPTED)
+    runtime.save_state(task)
+    console.print(f"[green]Task {task_id[:8]} 已验收通过![/green]")
+    console.print(f"  Goal: {task.goal[:60]}")
+    console.print(f"  Status: {task.status.value}")
+
+
+@v2.command()
+@click.argument("task_id")
+@click.argument("reason", default="")
+def reject(task_id: str, reason: str):
+    """拒绝验收 — READY_FOR_REVIEW → REVISION_REQUESTED"""
+    from core.v2.models import Task
+    from core.v2.state_machine import TaskStatus
+
+    runtime = _get_v2_runtime()
+    task = runtime.load_task(task_id)
+
+    if not task:
+        console.print(f"[red]Task {task_id} 不存在[/red]")
+        return
+
+    if task.status != TaskStatus.READY_FOR_REVIEW:
+        console.print(f"[red]Task 当前状态为 {task.status.value}，不能拒绝[/red]")
+        return
+
+    task.transition(TaskStatus.REVISION_REQUESTED)
+    runtime.save_state(task)
+    msg = f"Task {task_id[:8]} 已拒绝" + (f" (原因: {reason})" if reason else "")
+    console.print(f"[yellow]{msg}[/yellow]")
+
+
+@v2.command()
+def approvals():
+    """查看待审批的请求"""
+    from core.v2.approval import ApprovalManager
+
+    mgr = ApprovalManager()
+    pending = mgr.get_pending_requests()
+
+    if not pending:
+        console.print("[green]暂无待审批请求[/green]")
+        return
+
+    table = Table(title="待审批请求")
+    table.add_column("ID", style="cyan")
+    table.add_column("Action", style="yellow")
+    table.add_column("Target", style="white")
+    table.add_column("Risk", style="red")
+    table.add_column("Context", style="green")
+
+    for req in pending:
+        table.add_row(
+            req.id[:8],
+            req.action,
+            req.target[:40],
+            req.risk_level,
+            req.context[:40],
+        )
+    console.print(table)
+
+
+@v2.command()
+@click.option("--host", default="127.0.0.1", help="监听地址")
+@click.option("--port", "-p", default=8090, help="监听端口")
+def serve(host: str, port: int):
+    """启动 v2 Web 监控"""
+    import uvicorn
+    console.print(f"[green]v2 Monitor: http://{host}:{port}/v2[/green]")
+    uvicorn.run("web.v2_app:app", host=host, port=port)
+
+
+# ── 直接执行入口（用于 --v2 标志） ──────────────
+
+# ── Worker 管理 ─────────────────────────────────
+
+@v2.command()
+def workers():
+    """列出所有 Worker"""
+    from worker.worker_manager import WorkerManager
+
+    mgr = WorkerManager()
+    mgr.load_state()
+
+    workers = mgr.list_workers()
+    if not workers:
+        console.print("[yellow]暂无 Worker[/yellow]")
+        return
+
+    # 注册本地 Worker（如果尚未注册）
+    if not mgr.local_worker:
+        w = mgr.register_local()
+        console.print(f"[green]已注册本地 Worker: {w.id[:8]} ({w.name})[/green]")
+
+    table = Table(title="Worker 列表")
+    table.add_column("ID", style="cyan")
+    table.add_column("Name", style="white")
+    table.add_column("Type", style="yellow")
+    table.add_column("Status", style="green")
+    table.add_column("Load", style="magenta", justify="right")
+    table.add_column("Capabilities", style="white")
+
+    for w in mgr.list_workers():
+        status_style = {"online": "green", "busy": "yellow", "offline": "red", "unhealthy": "red"}
+        caps = ", ".join(w.capabilities[:3])
+        if len(w.capabilities) > 3:
+            caps += "..."
+        table.add_row(
+            w.id[:8],
+            w.name,
+            w.worker_type,
+            f"[{status_style.get(w.status, 'white')}]{w.status}[/{status_style.get(w.status, 'white')}]",
+            f"{w.current_load}/{w.max_concurrent}",
+            caps,
+        )
+    console.print(table)
+
+    stats = mgr.get_stats()
+    console.print(f"\n[bold]统计:[/bold] {stats.total} 总 / {stats.online} 在线 / {stats.offline} 离线 / {stats.busy} 忙碌")
+
+
+@v2.command()
+def worker_start():
+    """启动本地 Worker"""
+    from worker.worker_manager import WorkerManager
+    import asyncio
+
+    mgr = WorkerManager()
+    mgr.load_state()
+
+    w = mgr.register_local()
+    # 启动心跳
+    loop = asyncio.new_event_loop()
+    loop.create_task(mgr.start_heartbeat(interval=10))
+    console.print(f"[green]Worker 已启动: {w.id[:8]} ({w.name})[/green]")
+    console.print(f"  Capabilities: {', '.join(w.capabilities)}")
+    console.print(f"  Max concurrent: {w.max_concurrent}")
+
+
+@v2.command()
+def worker_stop():
+    """停止本地 Worker"""
+    from worker.worker_manager import WorkerManager
+    import asyncio
+
+    mgr = WorkerManager()
+    mgr.load_state()
+
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(mgr.stop_heartbeat())
+    console.print("[yellow]Worker 已停止[/yellow]")
+
+
+# ── 项目记忆 ─────────────────────────────────
+
+@v2.command()
+@click.argument("content")
+@click.option("--type", "-t", default="decision", help="记忆类型")
+@click.option("--importance", "-i", default=3, help="重要性 1-5")
+@click.option("--tags", help="标签，逗号分隔")
+def remember(content: str, type: str, importance: int, tags: str | None):
+    """记录一条记忆"""
+    from core.v2.memory import ProjectMemory
+    mem = ProjectMemory()
+    tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
+    entry = mem.remember(type, content, tags=tag_list, importance=importance)
+    console.print(f"[green]已记录:[/green] [{entry.type}] {entry.content[:60]}")
+
+
+@v2.command()
+@click.argument("query", default="")
+@click.option("--limit", "-l", default=10, help="最大条数")
+def recall(query: str, limit: int):
+    """回忆记忆"""
+    from core.v2.memory import ProjectMemory
+    mem = ProjectMemory()
+    results = mem.recall(query, limit=limit)
+
+    if not results:
+        console.print("[yellow]未找到相关记忆[/yellow]")
+        return
+
+    from rich.table import Table
+    table = Table(title=f"记忆 (找到 {len(results)} 条)")
+    table.add_column("Type", style="cyan")
+    table.add_column("Content", style="white")
+    table.add_column("Importance", style="yellow", justify="right")
+    table.add_column("Tags", style="green")
+
+    for e in results:
+        table.add_row(
+            e.type,
+            e.content[:60],
+            "★" * e.importance,
+            ", ".join(e.tags[:3]),
+        )
+    console.print(table)
+
+
+@v2.command()
+def memory_stats():
+    """记忆统计"""
+    from core.v2.memory import ProjectMemory
+    mem = ProjectMemory()
+    stats = mem.stats()
+    console.print(f"[bold]记忆统计:[/bold] 共 {stats['total']} 条")
+    for t, count in stats["by_type"].items():
+        if count > 0:
+            console.print(f"  {t}: {count}")
+
+
+async def _cli_approval_handler(attempt, req, check):
+    """CLI 交互审批 — 显示风险并询问用户"""
+    from rich.panel import Panel as P
+
+    risk_color = {"R3": "yellow", "R4": "red"}.get(req.risk_level, "white")
+    console.print(P(
+        f"[bold]⚠️  需要安全审批[/bold]\n\n"
+        f"[{risk_color}]风险等级: {req.risk_level}[/{risk_color}]\n"
+        f"操作: {req.action}\n"
+        f"目标: {req.target[:100]}\n"
+        f"原因: {req.context[:200]}\n"
+        f"Attempt: {req.attempt_id[:8]}",
+        title="Supervisor 安全门禁",
+        border_style="red",
+    ))
+
+    while True:
+        choice = input("[approve/reject] > ").strip().lower()
+        if choice in ("approve", "a", "y", "yes"):
+            console.print("[green]✓ 已批准，继续执行[/green]")
+            return True
+        elif choice in ("reject", "r", "n", "no"):
+            console.print("[red]✗ 已拒绝，停止执行[/red]")
+            return False
+        else:
+            console.print("[yellow]请输入 approve 或 reject[/yellow]")
+
+
+async def run_v2(goal: str, timeout: int = 300) -> dict:
+    """--v2 标志的入口"""
+    from core.v2.runtime import V2Runtime as V2RuntimeCls
+    rt = V2RuntimeCls()
+    rt.set_approval_handler(_cli_approval_handler)
+    result = await rt.run(goal, timeout=timeout)
+    return {
+        "task_id": result.task_id,
+        "status": result.status,
+        "steps": len(result.steps),
+        "events": len(result.events),
+        "duration": round(result.duration, 1),
+    }

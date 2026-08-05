@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# 运行时数据
+logs/
+workspace/
+*.db
+*.db-wal
+*.db-shm
+
+# 测试临时文件
+tests/_test_tasks.db
+
+# 用户本地
+*.local
+.env
+
+# 证书（mTLS 生成物，不入库）
+certs/

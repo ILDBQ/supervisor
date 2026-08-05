@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Supervisor Agent - {% block title %}Dashboard{% endblock %}</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { font-family: 'Segoe UI', system-ui, sans-serif; }
+        .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+        .status-completed { background: #22c55e; }
+        .status-failed { background: #ef4444; }
+        .status-running { background: #3b82f6; animation: pulse 1.5s infinite; }
+        .status-pending { background: #9ca3af; }
+        .status-awaiting { background: #eab308; animation: pulse 1.5s infinite; }
+        .status-cancelled { background: #6b7280; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-900">
+    <nav class="bg-white border-b shadow-sm">
+        <div class="max-w-7xl mx-auto px-4">
+            <div class="flex items-center justify-between h-14">
+                <div class="flex items-center gap-6">
+                    <a href="/" class="text-lg font-bold text-blue-600">Supervisor</a>
+                    <a href="/" class="text-sm text-gray-600 hover:text-blue-600">Dashboard</a>
+                    <a href="/tasks" class="text-sm text-gray-600 hover:text-blue-600">Tasks</a>
+                </div>
+                <div class="text-xs text-gray-400" id="realtime-indicator">● live</div>
+            </div>
+        </div>
+    </nav>
+    <main class="max-w-7xl mx-auto px-4 py-6">
+        {% block content %}{% endblock %}
+    </main>
+    <script>
+        async function api(url) {
+            try {
+                const r = await fetch(url);
+                return await r.json();
+            } catch (e) { return null; }
+        }
+    </script>
+    {% block scripts %}{% endblock %}
+</body>
+</html>
