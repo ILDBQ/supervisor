@@ -88,3 +88,31 @@ class TestVersionAndHelpDoNotPollute:
         """--help 不应输出 legacy 提示"""
         code, out, err = run_cli("--help")
         assert "maintenance" not in out
+
+
+class TestV2Subcommand:
+    """验证 v2 命令组静态注册（防止动态注册 bug 回归）"""
+
+    def test_v2_group_registered(self):
+        code, out, err = run_cli("v2", "--help")
+        assert code == 0
+        assert "batch" in out  # v2 命令应可见
+
+    def test_v2_batch_registered(self):
+        code, out, err = run_cli("v2", "batch", "--help")
+        assert code == 0
+
+    def test_v2_history_registered(self):
+        code, out, err = run_cli("v2", "history", "--help")
+        assert code == 0
+
+    def test_v2_commands_no_legacy_notice(self):
+        """v2 子命令不应输出 legacy 维护提示"""
+        code, out, err = run_cli("v2", "status")
+        assert "maintenance" not in err
+        assert "maintenance" not in out
+
+    def test_legacy_commands_still_work(self):
+        """legacy 命令仍可用"""
+        code, out, err = run_cli("status")
+        assert code == 0

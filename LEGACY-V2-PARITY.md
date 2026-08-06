@@ -15,8 +15,8 @@
 | 3 | `cancel` | ✅ 有 `v2 cancel` | **对等** | 🥈 P2 ✅ | submit/cancel_task + 9 tests |
 | 4 | `retry` | ✅ 有 `v2 retry` | **对等** | 🥈 P2 ✅ | retry_task 复用 id + 9 tests |
 | 5 | `history` | ✅ 有 `v2 history` | **对等** | 🥉 P3 ✅ | search_tasks 筛选 + 9 tests |
-| 6 | `schedule` | ❌ 无 | **缺失** | 🏅 P4 | 定时任务模块未进 V2 |
-| 7 | `workflow`(DAG) | ❌ 无 | **缺失** | 🏅 P4 | DAG 调度未进 V2 |
+| 6 | `schedule` | ✅ 有 `v2 schedule` | **对等** | 🏅 P4 ✅ | V2Scheduler 复用解析 + 7 tests |
+| 7 | `workflow`(DAG) | ✅ 有 `v2 workflow` | **对等** | 🏅 P4 ✅ | V2DAGScheduler 并行依赖 + 9 tests |
 | 8 | `status` | ✅ 有 `v2 status` | **对等** | — | 含 Worker 状态 |
 | 9 | `show` | ✅ 有 `v2 show` | **对等** | — | 查看任务详情 |
 | 10 | `list` | 🟡 `v2 status` 兜底 | **部分** | — | 无独立 list，status 可列出任务 |

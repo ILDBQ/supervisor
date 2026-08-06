@@ -476,6 +476,160 @@ def memory_stats():
             console.print(f"  {t}: {count}")
 
 
+# ── v2 定时任务 ─────────────────────────────────
+
+def _get_v2_scheduler():
+    """获取 v2 调度器（runner 提交 V2 Task）"""
+    from core.v2.runtime import V2Runtime
+    from core.v2.scheduler import V2Scheduler
+
+    runtime = V2Runtime()
+
+    def _submit(goal: str) -> str:
+        return runtime.submit(goal)
+
+    return V2Scheduler(submit=_submit)
+
+
+@v2.group()
+def schedule():
+    """管理 V2 定时任务"""
+
+
+@schedule.command()
+@click.argument("prompt")
+@click.argument("schedule_expr")
+@click.option("-d", "--description", help="任务描述")
+def add(prompt: str, schedule_expr: str, description: str | None):
+    """添加定时任务 (interval/daily/weekly/hourly)"""
+    from scheduler.scheduler import ScheduleParser
+
+    parsed = ScheduleParser.parse(schedule_expr)
+    if not parsed:
+        console.print(f"[red]无效调度表达式: {schedule_expr}[/red]")
+        console.print("支持: interval:300, daily:09:00, weekly:1:09:00, hourly:15")
+        return
+
+    desc = description or ScheduleParser.describe(schedule_expr)
+    s = _get_v2_scheduler().add(prompt, schedule_expr, desc)
+    console.print(f"[green]定时任务已添加:[/green] {s.id}")
+    console.print(f"  描述: {desc}")
+    console.print(f"  下次运行: {s.next_run}")
+
+
+@schedule.command(name="list")
+def schedule_list():
+    """列出所有定时任务"""
+    from rich.table import Table
+    schedules = _get_v2_scheduler().list()
+
+    if not schedules:
+        console.print("[yellow]暂无定时任务[/yellow]")
+        return
+
+    table = Table(title="V2 定时任务")
+    table.add_column("ID", style="cyan")
+    table.add_column("Prompt", style="white")
+    table.add_column("Schedule", style="yellow")
+    table.add_column("Enabled", style="green")
+    table.add_column("Run", style="magenta", justify="right")
+
+    for s in schedules:
+        table.add_row(
+            s.id, s.prompt[:40],
+            s.description or s.schedule,
+            "[OK]" if s.enabled else "[-]",
+            str(s.run_count),
+        )
+    console.print(table)
+
+
+@schedule.command()
+@click.argument("schedule_id")
+def remove(schedule_id: str):
+    """删除定时任务"""
+    if _get_v2_scheduler().remove(schedule_id):
+        console.print(f"[green]已删除 {schedule_id}[/green]")
+    else:
+        console.print(f"[red]不存在 {schedule_id}[/red]")
+
+
+@schedule.command()
+@click.argument("schedule_id")
+def toggle(schedule_id: str):
+    """启用/禁用定时任务"""
+    if _get_v2_scheduler().toggle(schedule_id):
+        console.print(f"[green]已切换 {schedule_id}[/green]")
+    else:
+        console.print(f"[red]不存在 {schedule_id}[/red]")
+
+
+# ── v2 工作流 (DAG) ─────────────────────────────
+
+@v2.group()
+def workflow():
+    """运行 V2 工作流 (DAG)"""
+
+
+@workflow.command()
+@click.argument("file")
+@click.option("--timeout", "-t", default=300, help="单步超时")
+def run(file: str, timeout: int):
+    """运行工作流文件 (YAML/JSON)"""
+    from core.v2.dag import V2DAGScheduler
+    from scheduler.dag import load_workflow
+    from core.v2.agent_router import ExecutionTier
+
+    try:
+        wf = load_workflow(file)
+        wf.validate()
+    except Exception as e:
+        console.print(f"[red]工作流无效: {e}[/red]")
+        return
+
+    console.print(f"[bold]运行工作流:[/bold] {wf.name}")
+    console.print(f"  步骤数: {len(wf.steps)}")
+    for i, level in enumerate(wf.get_levels()):
+        console.print(f"    Level {i+1}: {', '.join(s['id'] for s in level)}")
+
+    scheduler = V2DAGScheduler()
+    results = asyncio.run(scheduler.run(wf, timeout=timeout))
+
+    from rich.table import Table
+    table = Table(title="工作流结果")
+    table.add_column("Step", style="cyan")
+    table.add_column("Status", style="green")
+    table.add_column("Agent", style="yellow")
+    table.add_column("Duration", style="magenta", justify="right")
+
+    for step_id, r in results.items():
+        style = "green" if r.status == "succeeded" else ("red" if r.status == "failed" else "yellow")
+        table.add_row(step_id, f"[{style}]{r.status}[/{style}]", r.agent, f"{r.duration:.1f}s")
+    console.print(table)
+
+    progress = scheduler.get_progress(results)
+    console.print(
+        f"\n[bold]进度:[/bold] {progress['succeeded']} 成功 / {progress['failed']} 失败"
+        f" / {progress['total']} 总"
+    )
+
+
+@workflow.command()
+@click.argument("file")
+def validate(file: str):
+    """验证工作流定义"""
+    from scheduler.dag import load_workflow
+
+    try:
+        wf = load_workflow(file)
+        wf.validate()
+        console.print(f"[green]工作流有效:[/green] {wf.name} ({len(wf.steps)} 步)")
+        for i, level in enumerate(wf.get_levels()):
+            console.print(f"    Level {i+1}: {', '.join(s['id'] for s in level)}")
+    except Exception as e:
+        console.print(f"[red]验证失败: {e}[/red]")
+
+
 async def _cli_approval_handler(attempt, req, check):
     """CLI 交互审批 — 显示风险并询问用户"""
     from rich.panel import Panel as P

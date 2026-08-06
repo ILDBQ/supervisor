@@ -138,20 +138,10 @@ def cli(ctx, v2: bool, legacy: bool):
     ctx.obj["legacy"] = legacy or (not v2)  # 默认走 legacy
 
     # Legacy 模式入口：打印一次维护模式提示（到 stderr，不污染 stdout）
-    if ctx.obj["legacy"]:
+    # 排除 v2 子命令组（v2 命令不应显示 legacy 提示）
+    is_v2_subcommand = getattr(ctx, "invoked_subcommand", None) == "v2"
+    if ctx.obj["legacy"] and not is_v2_subcommand:
         _print_legacy_notice()
-
-    # 注册 v2 命令组（首次调用时，非 --v2 模式下）
-    if not getattr(cli, '_v2_registered', False):
-        try:
-            from cli.v2 import v2 as v2_group
-            # 以 v2- 前缀注册，避免冲突
-            for name, cmd in v2_group.commands.items():
-                if name not in ('run', 'status', 'show'):
-                    cli.add_command(cmd)
-            cli._v2_registered = True
-        except ImportError:
-            pass
 
 
 # 记录是否已打印 legacy 提示（每个进程只打印一次）
@@ -945,6 +935,15 @@ def discover(path: str):
     console.print(f"[green]发现 {len(found)} 个插件:[/green]")
     for f in found:
         console.print(f"  - {f}")
+
+
+# 静态注册 v2 命令组 — 使 `supervisor v2 <command>` 可用
+# （不能用回调动态注册：click 在回调前就解析子命令名）
+try:
+    from cli.v2 import v2 as _v2_group
+    cli.add_command(_v2_group, name="v2")
+except ImportError:
+    pass
 
 
 if __name__ == "__main__":
