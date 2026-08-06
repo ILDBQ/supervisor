@@ -600,3 +600,37 @@ class V2Runtime:
             except Exception:
                 pass
         return tasks
+
+    def search_tasks(
+        self,
+        query: str = "",
+        status: str | None = None,
+        limit: int = 50,
+    ) -> list[Task]:
+        """历史查询：按关键词、状态筛选，按更新时间倒序
+
+        Args:
+            query: 在 goal/title 中模糊匹配
+            status: 状态筛选（TaskStatus 值，如 "failed"）
+            limit: 返回数量上限
+
+        Returns:
+            符合条件的 Task 列表（按 updated_at 倒序）
+        """
+        tasks = self.list_tasks()
+
+        # 状态筛选
+        if status:
+            tasks = [t for t in tasks if t.status.value == status]
+
+        # 关键词筛选
+        if query:
+            q = query.lower()
+            tasks = [
+                t for t in tasks
+                if q in (t.goal or "").lower() or q in (t.title or "").lower()
+            ]
+
+        # 按更新时间倒序
+        tasks.sort(key=lambda t: t.updated_at, reverse=True)
+        return tasks[:limit]

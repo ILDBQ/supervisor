@@ -173,6 +173,54 @@ def show(task_id: str):
 
 
 @v2.command()
+@click.option("--limit", "-l", default=50, help="最大条数")
+@click.option("--status", "-s", help="按状态筛选 (draft/planning/running/failed/...)")
+@click.option("--query", "-q", default="", help="按关键词搜索")
+def history(limit: int, status: str | None, query: str):
+    """查看历史任务"""
+    from core.v2.state_machine import TaskStatus
+
+    runtime = _get_v2_runtime()
+
+    # 校验状态值
+    if status:
+        valid = {s.value for s in TaskStatus}
+        if status not in valid:
+            console.print(f"[red]无效状态: {status}[/red]")
+            console.print(f"  可用: {', '.join(sorted(valid))}")
+            return
+
+    tasks = runtime.search_tasks(query=query, status=status, limit=limit)
+
+    if not tasks:
+        console.print("[yellow]未找到匹配的任务[/yellow]")
+        return
+
+    from rich.table import Table
+    table = Table(title=f"历史任务 (共 {len(tasks)} 条)")
+    table.add_column("ID", style="cyan")
+    table.add_column("Goal", style="white")
+    table.add_column("Status", style="green")
+    table.add_column("Updated", style="magenta")
+
+    for t in tasks:
+        status_style = {
+            "ready_for_review": "green",
+            "failed": "red",
+            "cancelled": "yellow",
+            "running": "blue",
+        }.get(t.status.value, "white")
+        table.add_row(
+            t.id[:8],
+            (t.goal or "")[:50],
+            f"[{status_style}]{t.status.value}[/{status_style}]",
+            t.updated_at.strftime("%m-%d %H:%M"),
+        )
+
+    console.print(table)
+
+
+@v2.command()
 @click.argument("task_id")
 def accept(task_id: str):
     """验收通过 — READY_FOR_REVIEW → ACCEPTED"""
