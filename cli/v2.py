@@ -224,6 +224,32 @@ def reject(task_id: str, reason: str):
 
 
 @v2.command()
+@click.argument("task_id")
+def cancel(task_id: str):
+    """取消运行中的任务"""
+    runtime = _get_v2_runtime()
+    success = asyncio.run(runtime.cancel_task(task_id))
+
+    if success:
+        console.print(f"[green]Task {task_id[:8]} 已取消[/green]")
+    else:
+        console.print(f"[red]Task {task_id} 不存在或无法取消[/red]")
+
+
+@v2.command()
+@click.argument("task_id")
+def retry(task_id: str):
+    """重试任务"""
+    runtime = _get_v2_runtime()
+    new_id = asyncio.run(runtime.retry_task(task_id))
+
+    if new_id:
+        console.print(f"[green]Task 已重试: {new_id[:8]}[/green]")
+    else:
+        console.print(f"[red]Task {task_id} 不存在或仍在运行[/red]")
+
+
+@v2.command()
 def approvals():
     """查看待审批的请求"""
     from core.v2.approval import ApprovalManager

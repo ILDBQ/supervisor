@@ -65,6 +65,7 @@ class V2Runtime:
         self._router = router or AgentRouter()
         self._approvals = ApprovalManager()
         self._approval_handler: callable | None = None
+        self._running: dict[str, asyncio.Task] = {}  # task_id → 后台任务
 
         # 确保目录存在
         for d in [self._workspace_dir, self._logs_dir, self._data_dir]:
@@ -161,6 +162,72 @@ class V2Runtime:
 
         # 保持与 goals 顺序一致，失败的任务返回 None
         return [r for r in results if r is not None]
+
+    # ── 后台任务 / 取消 / 重试 ────────────────────
+
+    def submit(self, goal: str, timeout: int = 300) -> str:
+        """提交任务到后台执行，立即返回 task_id
+
+        适用于需要后台运行 + 随时取消的场景。
+        """
+        task = Task(goal=goal, title=goal[:60])
+        self._tasks[task.id] = task
+        self.save_state(task)
+
+        async def _run_and_store():
+            try:
+                await self.run(goal, task_id=task.id, timeout=timeout)
+            finally:
+                self._running.pop(task.id, None)
+
+        self._running[task.id] = asyncio.create_task(_run_and_store())
+        return task.id
+
+    async def cancel_task(self, task_id: str) -> bool:
+        """取消运行中的任务
+
+        优先级：先终止后台 asyncio 任务，再更新持久化状态。
+        """
+        running = self._running.get(task_id)
+        if running:
+            running.cancel()
+            try:
+                await running
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._running.pop(task_id, None)
+
+        # 更新状态
+        task = self._tasks.get(task_id) or self.load_task(task_id)
+        if task:
+            if task.status not in (TaskStatus.ACCEPTED, TaskStatus.FAILED, TaskStatus.CANCELLED):
+                try:
+                    task.transition(TaskStatus.CANCELLED)
+                except Exception:
+                    task.status = TaskStatus.CANCELLED
+            self.save_state(task)
+            return True
+        return bool(running)
+
+    async def retry_task(self, task_id: str, timeout: int = 300) -> str | None:
+        """重试任务（复用 task_id，重新规划执行）
+
+        Returns:
+            新 task_id（成功）或 None（任务不存在/仍在运行）
+        """
+        task = self._tasks.get(task_id) or self.load_task(task_id)
+        if not task:
+            return None
+        if task_id in self._running:
+            return None  # 已在运行
+
+        # 从当前状态恢复执行
+        await self.run(task.goal, task_id=task.id, timeout=timeout)
+        return task.id
+
+    def running_task_ids(self) -> list[str]:
+        """返回当前运行中的任务 ID"""
+        return list(self._running.keys())
 
     # ── Plan 生成 ─────────────────────────────────
 

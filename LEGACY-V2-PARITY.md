@@ -12,8 +12,8 @@
 |---|------------|---------|--------|-----------|------|
 | 1 | `run` | ✅ 有 `v2 run` | **对等** | — | 已接通真实 Agent 路由 + 安全审批 |
 | 2 | `batch` | ✅ 有 `v2 batch` | **对等** | 🥇 P1 ✅ | runtime.run_batch + CLI + 8 tests |
-| 3 | `cancel` | ❌ 无 | **缺失** | 🥈 P2 | runtime 无 cancel_task，仅底层有 cancel |
-| 4 | `retry` | ❌ 无 | **缺失** | 🥈 P2 | V2 有 accept/reject，无 retry |
+| 3 | `cancel` | ✅ 有 `v2 cancel` | **对等** | 🥈 P2 ✅ | submit/cancel_task + 9 tests |
+| 4 | `retry` | ✅ 有 `v2 retry` | **对等** | 🥈 P2 ✅ | retry_task 复用 id + 9 tests |
 | 5 | `history` | ❌ 无 | **缺失** | 🥉 P3 | 需要 SQLAlchemy 历史查询 |
 | 6 | `schedule` | ❌ 无 | **缺失** | 🏅 P4 | 定时任务模块未进 V2 |
 | 7 | `workflow`(DAG) | ❌ 无 | **缺失** | 🏅 P4 | DAG 调度未进 V2 |
