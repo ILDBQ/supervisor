@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -122,6 +123,44 @@ class V2Runtime:
             events=all_events,
             duration=duration,
         )
+
+    # ── 批量执行 ──────────────────────────────────
+
+    async def run_batch(
+        self,
+        goals: list[str],
+        max_concurrent: int = 3,
+        timeout: int = 300,
+        tier: ExecutionTier = ExecutionTier.STANDARD,
+    ) -> list[V2Result]:
+        """并行执行多个目标（带并发控制）
+
+        Args:
+            goals: 目标列表
+            max_concurrent: 最大并行数
+            timeout: 单任务超时
+            tier: 执行档位
+
+        Returns:
+            完成后的结果列表（与 goals 顺序一致）
+        """
+        if max_concurrent <= 0:
+            raise ValueError("max_concurrent 必须大于 0")
+
+        semaphore = asyncio.Semaphore(max_concurrent)
+
+        async def _run_one(goal: str) -> V2Result | None:
+            async with semaphore:
+                try:
+                    return await self.run(goal, timeout=timeout, tier=tier)
+                except Exception as e:
+                    self._log("batch.task_failed", {"goal": goal[:80], "error": str(e)})
+                    return None
+
+        results = await asyncio.gather(*[_run_one(g) for g in goals])
+
+        # 保持与 goals 顺序一致，失败的任务返回 None
+        return [r for r in results if r is not None]
 
     # ── Plan 生成 ─────────────────────────────────
 

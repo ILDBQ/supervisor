@@ -81,6 +81,52 @@ def run(goal: str, timeout: int):
 
 
 @v2.command()
+@click.argument("goals", nargs=-1, required=True)
+@click.option("--max-parallel", "-P", default=3, help="最大并行数")
+@click.option("--timeout", "-t", default=300, help="单任务超时秒数")
+def batch(goals: list[str], max_parallel: int, timeout: int):
+    """批量并行执行多个目标"""
+    runtime = _get_v2_runtime()
+
+    console.print(Panel(
+        f"[bold]批量执行 {len(goals)} 个目标[/bold] (并行: {max_parallel})",
+        title="v2 Batch",
+        border_style="cyan",
+    ))
+
+    results = asyncio.run(
+        runtime.run_batch(list(goals), max_concurrent=max_parallel, timeout=timeout)
+    )
+
+    # 汇总表
+    table = Table(title="Batch 结果")
+    table.add_column("ID", style="cyan")
+    table.add_column("Goal", style="white")
+    table.add_column("Status", style="green")
+    table.add_column("Duration", style="magenta", justify="right")
+
+    ok = 0
+    for r in results:
+        status_style = "green" if r.status == "ready_for_review" else "red"
+        icon = "[OK]" if r.status == "ready_for_review" else "[X]"
+        if r.status == "ready_for_review":
+            ok += 1
+        table.add_row(
+            r.task_id[:8],
+            (r.steps[0].get("goal", "?")[:40] if r.steps else "?"),
+            f"[{status_style}]{icon} {r.status}[/{status_style}]",
+            f"{r.duration:.1f}s",
+        )
+
+    console.print(table)
+    console.print(
+        f"\n[bold]汇总:[/bold] [green]{ok} 成功[/green] / "
+        f"[red]{len(results) - ok} 失败[/red] / "
+        f"共 {len(results)}"
+    )
+
+
+@v2.command()
 def status():
     """查看 v2 系统状态"""
     runtime = _get_v2_runtime()

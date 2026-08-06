@@ -11,7 +11,7 @@
 | # | Legacy 命令 | V2 状态 | 对等度 | 迁移优先级 | 说明 |
 |---|------------|---------|--------|-----------|------|
 | 1 | `run` | ✅ 有 `v2 run` | **对等** | — | 已接通真实 Agent 路由 + 安全审批 |
-| 2 | `batch` | ❌ 无 | **缺失** | 🥇 P1 | V2 runtime 只顺序执行，无并行 batch |
+| 2 | `batch` | ✅ 有 `v2 batch` | **对等** | 🥇 P1 ✅ | runtime.run_batch + CLI + 8 tests |
 | 3 | `cancel` | ❌ 无 | **缺失** | 🥈 P2 | runtime 无 cancel_task，仅底层有 cancel |
 | 4 | `retry` | ❌ 无 | **缺失** | 🥈 P2 | V2 有 accept/reject，无 retry |
 | 5 | `history` | ❌ 无 | **缺失** | 🥉 P3 | 需要 SQLAlchemy 历史查询 |
