@@ -93,11 +93,16 @@ STARTF_USESTDHANDLES = 0x00000100
 
 JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
 
-_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+# Windows 专用 API — 非 Windows 平台导入为 None，避免 import 崩溃
+_kernel32 = None
+if sys.platform == "win32":
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
 
 def _setup_windows_api():
-    """配置 ctypes 函数签名"""
+    """配置 ctypes 函数签名（仅 Windows）"""
+    if _kernel32 is None:
+        return
     _kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
     _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
 

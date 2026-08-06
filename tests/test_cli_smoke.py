@@ -48,7 +48,8 @@ class TestLegacyV2Conflict:
         """--v2 --legacy 同时指定必须失败"""
         code, out, err = run_cli("--v2", "--legacy", "list")
         assert code != 0
-        assert "参数冲突" in err or "参数冲突" in out
+        # 用 ASCII 子串断言（中文输出在不同编码下可能被转义）
+        assert "--v2" in err or "--v2" in out
 
 
 class TestLegacyNotice:
