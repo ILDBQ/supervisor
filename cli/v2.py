@@ -658,6 +658,151 @@ async def _cli_approval_handler(attempt, req, check):
             console.print("[yellow]请输入 approve 或 reject[/yellow]")
 
 
+# ── v2 环境检查 ─────────────────────────────────
+
+@v2.command()
+def check():
+    """检查 V2 环境配置"""
+    console.print("[bold]V2 环境检查[/bold]\n")
+
+    from core.v2.agent_router import AgentRouter
+    from core.v2.mtls import CertManager
+    from worker.worker_manager import WorkerManager
+
+    v2_dir = os.path.expanduser("~/.supervisor/v2")
+
+    # 1. 数据目录
+    console.print("[bold]数据目录:[/bold]")
+    console.print(f"  {v2_dir}  [{'OK' if os.path.exists(v2_dir) else 'MISSING'}]")
+
+    # 2. Agent 适配器
+    console.print("\n[bold]Agent 适配器:[/bold]")
+    router = AgentRouter()
+    for a in router.get_adapter_display_names():
+        console.print(f"  - {a['display']} ({', '.join(a['capabilities'][:3])})")
+
+    # 3. OpenSSL (mTLS 依赖)
+    console.print("\n[bold]OpenSSL:[/bold]")
+    if CertManager.check_openssl():
+        console.print("  [green]可用[/green] (mTLS 远程 Worker 可用)")
+    else:
+        console.print("  [yellow]不可用[/yellow] (远程 Worker 测试将跳过)")
+
+    # 4. Worker
+    console.print("\n[bold]Worker:[/bold]")
+    mgr = WorkerManager()
+    mgr.load_state()
+    workers = mgr.list_workers()
+    if workers:
+        online = sum(1 for w in workers if w.status == "online")
+        console.print(f"  {len(workers)} 个已注册, {online} 个在线")
+    else:
+        console.print("  暂无注册 Worker (可用 v2 worker-start 启动)")
+
+
+# ── v2 调度预览 ─────────────────────────────────
+
+@v2.command()
+@click.argument("prompt")
+def dispatch(prompt: str):
+    """查看任务会被分配给哪个 Agent"""
+    from core.v2.agent_router import AgentRouter
+
+    router = AgentRouter()
+    caps = router.detect_capabilities(prompt)
+    scores = router.score_adapters(caps)
+
+    console.print(f"\n[bold]任务:[/bold] {prompt}")
+    console.print(f"[bold]检测能力:[/bold] {', '.join(caps)}\n")
+
+    if not scores:
+        console.print("[red]没有可用的 Agent[/red]")
+        return
+
+    from rich.table import Table
+    table = Table(title="Agent 匹配排名")
+    table.add_column("#", style="cyan", width=4)
+    table.add_column("Agent", style="yellow")
+    table.add_column("Score", style="green", justify="right")
+    table.add_column("匹配能力", style="white")
+    table.add_column("理由", style="dim")
+
+    for i, s in enumerate(scores, 1):
+        table.add_row(
+            str(i),
+            s.display_name,
+            f"{s.score:.2f}",
+            ", ".join(s.matched_capabilities),
+            s.reason,
+        )
+    console.print(table)
+
+    best = scores[0]
+    console.print(f"\n[green]推荐: {best.display_name}[/green] (score {best.score:.2f})")
+
+
+# ── v2 仪表盘 ───────────────────────────────────
+
+@v2.command()
+def dashboard():
+    """启动 V2 实时仪表盘 (Web)"""
+    console.print("[yellow]V2 TUI 仪表盘尚未实现，使用 Web 仪表盘代替:[/yellow]")
+    console.print("  python -m cli.main v2 serve")
+    console.print("  或访问 http://127.0.0.1:8090/v2")
+
+
+# ── v2 插件 ─────────────────────────────────────
+
+@v2.group()
+def plugin():
+    """管理插件 (适配器扩展)"""
+
+
+@plugin.command(name="list")
+def plugin_list():
+    """列出已加载的插件"""
+    from core.plugin import PluginManager
+
+    mgr = PluginManager()
+    mgr.load_all()
+    plugins = mgr.list_plugins()
+
+    if not plugins:
+        console.print("[yellow]暂无插件[/yellow]")
+        return
+
+    from rich.table import Table
+    table = Table(title="插件列表")
+    table.add_column("Name", style="cyan")
+    table.add_column("Version", style="green")
+    table.add_column("Description", style="white")
+
+    for name, info in sorted(plugins.items()):
+        table.add_row(name, info.version, info.description)
+    console.print(table)
+
+
+@plugin.command()
+@click.argument("plugin_name")
+def info(plugin_name: str):
+    """查看插件详情"""
+    from core.plugin import PluginManager
+
+    mgr = PluginManager()
+    mgr.load_all()
+    manifest = mgr.get_manifest(plugin_name)
+
+    if not manifest:
+        console.print(f"[red]插件 {plugin_name} 未找到[/red]")
+        return
+
+    info = manifest.info
+    console.print(f"[bold]{info.name}[/bold] v{info.version}")
+    console.print(f"  描述: {info.description}")
+    console.print(f"  适配器: {len(manifest.adapters)}")
+    console.print(f"  安全规则: {len(manifest.security_rules)}")
+
+
 async def run_v2(goal: str, timeout: int = 300) -> dict:
     """--v2 标志的入口"""
     from core.v2.runtime import V2Runtime as V2RuntimeCls

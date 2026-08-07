@@ -20,11 +20,11 @@
 | 8 | `status` | ✅ 有 `v2 status` | **对等** | — | 含 Worker 状态 |
 | 9 | `show` | ✅ 有 `v2 show` | **对等** | — | 查看任务详情 |
 | 10 | `list` | 🟡 `v2 status` 兜底 | **部分** | — | 无独立 list，status 可列出任务 |
-| 11 | `check` | ❌ 无 | **缺失** | P5 | 环境自检 |
-| 12 | `dispatch` | ❌ 无 | **缺失** | P5 | 调度匹配预览 |
-| 13 | `dashboard` | ❌ 无 | **缺失** | P5 | v2 只有 web (serve)，无 TUI |
+| 11 | `check` | ✅ 有 `v2 check` | **对等** | P5 ✅ | 环境自检（目录/Agent/OpenSSL/Worker） |
+| 12 | `dispatch` | ✅ 有 `v2 dispatch` | **对等** | P5 ✅ | Agent 匹配排名（能力检测+评分） |
+| 13 | `dashboard` | 🟡 有 `v2 dashboard` | **部分** | P5 | 引导到 v2 Web (serve)，无独立 TUI |
 | 14 | `serve` | ✅ 有 `v2 serve` | **对等** | — | v2 Web 仪表盘 |
-| 15 | `plugin` | ❌ 无 | **缺失** | P5 | 插件管理未进 V2 |
+| 15 | `plugin` | ✅ 有 `v2 plugin` | **对等** | P5 ✅ | list/info |
 
 ## V2 独有能力（Legacy 没有）
 
