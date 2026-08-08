@@ -7,6 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../.."))
 import pytest
 from core.v2.dag import V2DAGScheduler, V2StepResult
 from core.v2.agent_router import AgentRouter, AgentResult
+from core.v2.security_enforcer import SecurityEnforcer
 from scheduler.dag import WorkflowDef
 
 
@@ -121,3 +122,55 @@ class TestV2DAGScheduler:
     def test_progress_empty(self):
         sched = V2DAGScheduler()
         assert sched.get_progress({})["total"] == 0
+
+    @pytest.mark.asyncio
+    async def test_dangerous_step_blocked(self):
+        """危险步骤应被安全强制阻断（不执行）"""
+        wf = make_workflow([
+            {"id": "safe", "prompt": "写一个脚本"},
+            {"id": "danger", "prompt": "删除系统文件 sudo rm -rf /"},
+        ])
+        # 用快速 router，避免真实 Agent 拖慢测试
+        sched = V2DAGScheduler(
+            router=TrackingRouter(),
+            security=SecurityEnforcer(),  # 无审批处理器 → 阻断
+        )
+        results = await sched.run(wf)
+        assert results["safe"].status == "succeeded"
+        assert results["danger"].status == "blocked"
+        assert "阻断" in results["danger"].error
+
+    @pytest.mark.asyncio
+    async def test_failure_propagates_blocked(self):
+        """父步骤失败，依赖它的子步骤应 blocked"""
+        class FailFirstRouter(TrackingRouter):
+            async def execute(self, goal, tier=None, timeout=300):
+                if "fail" in goal:
+                    return AgentResult(False, error="父步骤失败", agent_name="mock")
+                return AgentResult(True, output="ok", agent_name="mock")
+
+        wf = make_workflow([
+            {"id": "parent", "prompt": "这个步骤会失败 fail"},
+            {"id": "child", "prompt": "依赖父", "depends_on": ["parent"]},
+            {"id": "independent", "prompt": "独立步骤"},
+        ])
+        sched = V2DAGScheduler(router=FailFirstRouter())
+        results = await sched.run(wf)
+        assert results["parent"].status == "failed"
+        assert results["child"].status == "blocked", "依赖失败时子步骤必须被阻断"
+        assert results["independent"].status == "succeeded", "无关步骤不应受影响"
+
+    @pytest.mark.asyncio
+    async def test_blocked_child_not_executed(self):
+        """被阻断的子步骤不应调用 Agent"""
+        router = TrackingRouter()
+        wf = make_workflow([
+            {"id": "parent", "prompt": "失败 fail"},
+            {"id": "child", "prompt": "子步骤", "depends_on": ["parent"]},
+        ])
+        # 用 FailingRouter 让 parent 失败
+        sched = V2DAGScheduler(router=FailingRouter())
+        results = await sched.run(wf)
+        assert results["child"].status == "blocked"
+        # child 未被执行（FailingRouter 对 child 的 "子步骤" 本应成功，但被阻断所以没跑）
+        assert results["child"].output == ""

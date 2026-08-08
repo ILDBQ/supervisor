@@ -25,9 +25,17 @@ def _ensure_v2_dir() -> str:
 
 
 def _get_v2_runtime():
-    """获取 v2 Runtime 实例"""
+    """获取 v2 Runtime 实例（统一配置 CLI 审批处理器）"""
     from core.v2.runtime import V2Runtime
-    return V2Runtime()
+    rt = V2Runtime()
+    rt.set_approval_handler(_cli_approval_handler)
+    return rt
+
+
+def _get_cli_security_enforcer():
+    """获取 CLI 安全强制器（统一审批配置，供 DAG 等复用）"""
+    from core.v2.security_enforcer import SecurityEnforcer
+    return SecurityEnforcer(approval_handler=_cli_approval_handler)
 
 
 # ── 命令组 ──────────────────────────────────────
@@ -592,7 +600,7 @@ def run(file: str, timeout: int):
     for i, level in enumerate(wf.get_levels()):
         console.print(f"    Level {i+1}: {', '.join(s['id'] for s in level)}")
 
-    scheduler = V2DAGScheduler()
+    scheduler = V2DAGScheduler(security=_get_cli_security_enforcer())
     results = asyncio.run(scheduler.run(wf, timeout=timeout))
 
     from rich.table import Table
@@ -603,14 +611,14 @@ def run(file: str, timeout: int):
     table.add_column("Duration", style="magenta", justify="right")
 
     for step_id, r in results.items():
-        style = "green" if r.status == "succeeded" else ("red" if r.status == "failed" else "yellow")
+        style = "green" if r.status == "succeeded" else ("red" if r.status in ("failed", "blocked") else "yellow")
         table.add_row(step_id, f"[{style}]{r.status}[/{style}]", r.agent, f"{r.duration:.1f}s")
     console.print(table)
 
     progress = scheduler.get_progress(results)
     console.print(
         f"\n[bold]进度:[/bold] {progress['succeeded']} 成功 / {progress['failed']} 失败"
-        f" / {progress['total']} 总"
+        f" / {progress.get('blocked', 0)} 阻断 / {progress['total']} 总"
     )
 
 

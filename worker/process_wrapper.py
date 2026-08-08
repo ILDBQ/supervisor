@@ -48,6 +48,19 @@ class ProcessWrapper:
     def __init__(self):
         self._processes: dict[str, asyncio.subprocess.Process] = {}
 
+    @staticmethod
+    def resolve_exec_args(args: list[str]) -> list[str]:
+        """解析执行参数，处理 Windows .cmd/.bat shim
+
+        npm 安装的 CLI（claude/codex/opencode）在 Windows 上是 .CMD 批处理
+        文件，create_subprocess_exec 不能直接执行，需经 cmd.exe 包装。
+        """
+        if os.name == "nt" and args:
+            first = args[0].lower()
+            if first.endswith((".cmd", ".bat")):
+                return ["cmd", "/c"] + args
+        return args
+
     async def run(
         self,
         args: list[str],
@@ -86,8 +99,9 @@ class ProcessWrapper:
         cancelled = False
 
         try:
+            exec_args = self.resolve_exec_args(args)
             proc = await asyncio.create_subprocess_exec(
-                *args,
+                *exec_args,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=cwd,
@@ -95,6 +109,7 @@ class ProcessWrapper:
             )
             self._processes[task_id] = proc
 
+            stdout = stderr = None
             try:
                 stdout, stderr = await asyncio.wait_for(
                     proc.communicate(), timeout=timeout

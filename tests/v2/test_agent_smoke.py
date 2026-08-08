@@ -109,18 +109,20 @@ class TestHardTimeout:
 
 
 class TestRealAgentSmoke:
-    """真实 Agent 冒烟 — claude/codex 可用时验证硬超时"""
+    """真实 Agent 冒烟 — claude/codex 可用时验证硬超时 + 真实启动"""
 
     def _find_agent_cli(self):
+        """返回 Agent CLI 的完整路径（必须真实可执行）"""
         import shutil
         for name in ["claude", "codex", "opencode"]:
-            if shutil.which(name):
-                return name
+            path = shutil.which(name)
+            if path:
+                return path
         return None
 
     @pytest.mark.asyncio
     async def test_real_agent_hard_timeout(self):
-        """真实 Agent 调用带硬超时，不应无限挂起"""
+        """真实 Agent 调用带硬超时，且进程真实启动"""
         cli = self._find_agent_cli()
         if not cli:
             pytest.skip("无真实 Agent CLI，跳过")
@@ -135,10 +137,12 @@ class TestRealAgentSmoke:
             timeout=5,
         )
         elapsed = time.time() - start
-        # 硬超时：无论 agent 是否响应，必须在 ~8s 内返回
+        # 硬超时：必须在 ~8s 内返回
         assert elapsed < 15, f"真实 Agent 应硬超时返回，实际 {elapsed:.1f}s"
-        # 超时或被取消都算通过（agent 不可用/慢）
-        assert result.cancelled or result.returncode in (0, -1)
+        # 关键：进程必须真实启动。returncode == -1 表示命令未找到（假绿）
+        assert result.returncode != -1, (
+            f"Agent CLI 无法启动（FileNotFoundError），冒烟测试未验证真实启动: {cli}"
+        )
 
 
 class TestAgentResult:

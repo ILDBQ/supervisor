@@ -38,8 +38,9 @@ class ClaudeCodeAdapter(BaseAdapter):
 
     async def _run_subprocess(self, task_id: str, args: list[str]) -> tuple[int, str, str]:
         """运行子进程（跨平台兼容），支持取消"""
+        from worker.process_wrapper import ProcessWrapper
         proc = await asyncio.create_subprocess_exec(
-            *args,
+            *ProcessWrapper.resolve_exec_args(args),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=os.getcwd(),

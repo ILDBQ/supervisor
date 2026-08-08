@@ -12,11 +12,11 @@
 |---|------------|---------|--------|-----------|------|
 | 1 | `run` | ✅ 有 `v2 run` | **对等** | — | 已接通真实 Agent 路由 + 安全审批 |
 | 2 | `batch` | ✅ 有 `v2 batch` | **对等** | 🥇 P1 ✅ | runtime.run_batch + CLI + 8 tests |
-| 3 | `cancel` | ✅ 有 `v2 cancel` | **对等** | 🥈 P2 ✅ | submit/cancel_task + 9 tests |
+| 3 | `cancel` | 🟡 有 `v2 cancel` | **部分** | 🥈 P2 | 仅同进程内有效；跨终端需常驻控制进程（未做） |
 | 4 | `retry` | ✅ 有 `v2 retry` | **对等** | 🥈 P2 ✅ | retry_task 复用 id + 9 tests |
 | 5 | `history` | ✅ 有 `v2 history` | **对等** | 🥉 P3 ✅ | search_tasks 筛选 + 9 tests |
-| 6 | `schedule` | ✅ 有 `v2 schedule` | **对等** | 🏅 P4 ✅ | V2Scheduler 复用解析 + 7 tests |
-| 7 | `workflow`(DAG) | ✅ 有 `v2 workflow` | **对等** | 🏅 P4 ✅ | V2DAGScheduler 并行依赖 + 9 tests |
+| 6 | `schedule` | 🟡 有 `v2 schedule` | **部分** | 🏅 P4 | 管理命令有；无常驻调度循环触发任务（未做） |
+| 7 | `workflow`(DAG) | ✅ 有 `v2 workflow` | **对等** | 🏅 P4 ✅ | 安全强制 + 失败依赖阻断 + 11 tests |
 | 8 | `status` | ✅ 有 `v2 status` | **对等** | — | 含 Worker 状态 |
 | 9 | `show` | ✅ 有 `v2 show` | **对等** | — | 查看任务详情 |
 | 10 | `list` | 🟡 `v2 status` 兜底 | **部分** | — | 无独立 list，status 可列出任务 |

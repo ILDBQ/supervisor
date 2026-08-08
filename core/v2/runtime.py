@@ -150,18 +150,26 @@ class V2Runtime:
 
         semaphore = asyncio.Semaphore(max_concurrent)
 
-        async def _run_one(goal: str) -> V2Result | None:
+        async def _run_one(goal: str) -> V2Result:
             async with semaphore:
                 try:
                     return await self.run(goal, timeout=timeout, tier=tier)
                 except Exception as e:
+                    # 异常也返回 failed 结果，保证与 goals 1:1 对应
                     self._log("batch.task_failed", {"goal": goal[:80], "error": str(e)})
-                    return None
+                    return V2Result(
+                        task_id="",
+                        plan_id="",
+                        status="failed",
+                        steps=[],
+                        events=[],
+                        duration=0.0,
+                    )
 
         results = await asyncio.gather(*[_run_one(g) for g in goals])
 
-        # 保持与 goals 顺序一致，失败的任务返回 None
-        return [r for r in results if r is not None]
+        # 与 goals 顺序严格一致（失败任务返回 status=failed）
+        return list(results)
 
     # ── 后台任务 / 取消 / 重试 ────────────────────
 
