@@ -293,6 +293,7 @@ class RestrictedExecutor:
         self.limits = limits or ExecutorLimits()
         self.allow_network = allow_network
         self._jobs: dict[str, JobObject] = {}
+        self._procs: dict[str, asyncio.subprocess.Process] = {}
         self._is_windows = sys.platform == "win32"
 
     def supports_job_object(self) -> bool:
@@ -368,7 +369,7 @@ class RestrictedExecutor:
     async def _run_posix(
         self, command: list[str], cwd: str | None, task_id: str, env: dict | None
     ) -> ExecutorResult:
-        """POSIX: process group 隔离"""
+        """POSIX: 子进程隔离（安全 kill，不用 killpg 避免误杀进程组）"""
         start = time.time()
         proc = await asyncio.create_subprocess_exec(
             *command,
@@ -378,6 +379,7 @@ class RestrictedExecutor:
             env=env,
             start_new_session=True,
         )
+        self._procs[task_id] = proc
         try:
             stdout, stderr = await asyncio.wait_for(
                 proc.communicate(), timeout=self.limits.timeout
@@ -390,20 +392,36 @@ class RestrictedExecutor:
                 duration=time.time() - start,
             )
         except asyncio.TimeoutError:
+            # 用 proc.kill()（仅杀该进程），避免 killpg 误杀 runner 进程组
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except Exception:
                 proc.kill()
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5)
+            except Exception:
+                pass
             return ExecutorResult(
                 False, duration=time.time() - start, terminated=True,
-                reason=f"超时，已终止进程组",
+                reason=f"超时，已终止进程",
             )
+        finally:
+            self._procs.pop(task_id, None)
 
     def cancel(self, task_id: str) -> bool:
+        """取消任务（Windows 关 Job；POSIX 杀子进程）"""
         job = self._jobs.get(task_id)
         if job:
             job.terminate_all()
             self._jobs.pop(task_id, None)
+            return True
+        proc = self._procs.get(task_id)
+        if proc:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            self._procs.pop(task_id, None)
             return True
         return False
 
@@ -411,3 +429,9 @@ class RestrictedExecutor:
         for job in self._jobs.values():
             job.terminate_all()
         self._jobs.clear()
+        for proc in self._procs.values():
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        self._procs.clear()
