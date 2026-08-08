@@ -54,7 +54,8 @@ pip install ".[web,test,notify,remote,postgres]"
 
 ```bash
 # V2 执行路径（推荐）
-python -m cli.main --v2 run "写一个 Python 端口扫描器"
+python -m cli.main v2 run "写一个 Python 端口扫描器"
+python -m cli.main --v2 run "写一个 Python 端口扫描器"   # 旧写法（仍可用）
 
 # Legacy 执行路径（维护模式，默认兼容）
 python -m cli.main run "写一个 Python 端口扫描器"
@@ -62,15 +63,20 @@ python -m cli.main --legacy run "写一个 Python 端口扫描器"
 ```
 
 > **执行路径说明**
-> - `--v2`：推荐路径，包含状态机、执行前安全审批、验证器、Agent 路由等完整能力。
-> - `--legacy` / 默认：**维护模式**，不再增加新功能，仅修严重 Bug，为未来切默认做准备。
+> - **V2（推荐）**：包含状态机、执行前安全审批（R0-R4）、验证器、Agent 路由、项目记忆等完整能力。
+>   - 主用法：`v2 <command>`（如 `v2 batch`、`v2 history`）
+>   - `--v2 run` 为兼容旧写法的别名
+> - **Legacy（维护模式）**：不再增加新功能，仅修严重 Bug。
+>   - `--legacy` / 默认走 legacy
 > - `--v2` 与 `--legacy` 不能同时指定。
 > - Legacy 入口会向 stderr 打印一次温和提示（不污染 stdout / 自动化输出）。
+>
+> ⚠️ **未来计划**：V2 稳定后将切换为默认执行路径，Legacy 冻结。见「默认路径切换说明」。
 
 ### 批量执行
 
 ```bash
-python -m cli.main batch "任务1" "任务2" "任务3" -P 3
+python -m cli.main v2 batch "任务1" "任务2" "任务3" -P 3
 ```
 
 ### 启动 Web UI
@@ -88,6 +94,8 @@ python -m cli.main dashboard
 
 ## CLI 命令参考
 
+### Legacy（维护模式）
+
 | 命令 | 功能 |
 |------|------|
 | `run <prompt>` | 运行单个任务 |
@@ -98,10 +106,34 @@ python -m cli.main dashboard
 | `cancel <task_id>` | 取消运行中的任务 |
 | `retry <task_id>` | 重试失败任务 |
 | `history` | 查看历史任务 |
+| `schedule ...` | 定时任务（add/list/remove/toggle） |
+| `workflow ...` | DAG 工作流（run/validate） |
 | `dispatch <prompt>` | 查看调度匹配情况 |
 | `check` | 检查环境配置 |
 | `dashboard` | TUI 实时仪表盘 |
 | `serve` | 启动 Web UI |
+
+### V2（推荐）— `v2 <command>`
+
+| 命令 | 功能 |
+|------|------|
+| `v2 run <goal>` | 运行目标（状态机 + 安全审批 + 验证） |
+| `v2 batch <goals...> -P N` | 并行批量执行 |
+| `v2 status` | V2 系统状态（含 Worker） |
+| `v2 show <task_id>` | 查看任务详情 |
+| `v2 history [--status] [--query]` | 历史查询 |
+| `v2 cancel <task_id>` | 取消任务 |
+| `v2 retry <task_id>` | 重试任务 |
+| `v2 accept / reject <task_id>` | 验收 / 拒绝（READY_FOR_REVIEW） |
+| `v2 approvals` | 查看审批队列 |
+| `v2 schedule ...` | V2 定时任务 |
+| `v2 workflow run <file>` | V2 DAG 工作流 |
+| `v2 dispatch <goal>` | Agent 匹配排名 |
+| `v2 check` | V2 环境自检 |
+| `v2 serve` | V2 Web 仪表盘 |
+| `v2 workers / worker-start / worker-stop` | Worker 管理 |
+| `v2 remember / recall / memory-stats` | 项目长期记忆 |
+| `v2 plugin list / info` | 插件管理 |
 
 ### 选项
 
@@ -109,15 +141,12 @@ python -m cli.main dashboard
 # 指定工具
 python -m cli.main run "写代码" --agent codex
 
-# 跳过安全审查
-python -m cli.main run "简单任务" --no-security
-
 # 批量任务并行度
-python -m cli.main batch "A" "B" "C" -P 2
+python -m cli.main v2 batch "A" "B" "C" -P 2
 
-# 历史记录筛选
-python -m cli.main history --limit 50 --status completed
-python -m cli.main history --query "端口扫描"
+# 历史筛选
+python -m cli.main v2 history --limit 50 --status failed
+python -m cli.main v2 history --query "端口扫描"
 ```
 
 ## 配置
@@ -260,6 +289,36 @@ pip install ".[web,test,notify,remote,postgres]"
 # 运行测试
 python -m pytest tests/
 ```
+
+## 默认路径切换说明
+
+> **生效版本：** 本版本（0.2.0）V2 为推荐路径，但**默认仍走 Legacy**。
+> 下一版本起将评估切换 V2 为默认执行路径。
+
+### 当前状态
+
+- `supervisor run` → **Legacy**（保持兼容，避免现有脚本行为变化）
+- `supervisor v2 run` / `--v2 run` → **V2**（推荐）
+- `supervisor --legacy run` → 显式 Legacy（为将来切默认做准备）
+
+### 切换 V2 为默认前的门槛
+
+1. **CI 全绿**：Windows + Ubuntu × Python 3.11/3.12，含安装 OpenSSL 的远程 Worker 测试链
+2. **Windows 取消测试**：连续运行 20 次无挂起 ✅
+3. **V2 真实 Agent 冒烟**：硬超时 + 可靠清理 ✅
+4. **功能对等**：Legacy 常用命令在 V2 中达到功能对等 ✅（见 [LEGACY-V2-PARITY.md](LEGACY-V2-PARITY.md)）
+5. **提前一版发布说明**：本说明即门槛 5 交付 ✅
+
+### 切换后行为（未来版本）
+
+- `supervisor run` → V2
+- `supervisor --legacy run` → 显式进入维护中的 Legacy
+- Legacy 冻结，仅修严重 Bug
+
+### 迁移影响
+
+- 现有脚本如果使用 `supervisor run ...` 且依赖 legacy 行为，切换前请显式改为 `supervisor --legacy run ...`
+- V2 数据与 Legacy 完全隔离（`~/.supervisor/v2/` vs 原目录），互不影响
 
 ## 许可证
 
