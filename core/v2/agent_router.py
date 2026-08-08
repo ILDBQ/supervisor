@@ -198,17 +198,33 @@ class AgentRouter:
         # 按优先级尝试
         last_error = ""
         for score in scores:
+            adapter = self._adapters.get(score.agent_name, {}).get("instance")
+            from core.task import Task as _Task
+            task = _Task(prompt=goal)
             try:
                 result = await asyncio.wait_for(
-                    self._try_execute(score.agent_name, goal, timeout),
+                    self._try_execute(score.agent_name, goal, timeout, task),
                     timeout=timeout,
                 )
                 if result.success:
                     return result
                 last_error = result.error
             except asyncio.TimeoutError:
-                last_error = f"Agent {score.agent_name} 超时"
+                # 关键：超时后杀子进程，避免孤儿进程（门槛3 可靠清理）
+                if adapter is not None and hasattr(adapter, "cancel"):
+                    try:
+                        await adapter.cancel(task.id)
+                    except Exception:
+                        pass
+                last_error = f"Agent {score.agent_name} 超时（已清理进程）"
                 continue
+            finally:
+                # 即使成功/失败也确保进程清理
+                if adapter is not None and hasattr(adapter, "cancel"):
+                    try:
+                        await adapter.cancel(task.id)
+                    except Exception:
+                        pass
 
         # 全部失败
         return AgentResult(
@@ -217,7 +233,9 @@ class AgentRouter:
             tier=tier.value,
         )
 
-    async def _try_execute(self, agent_name: str, goal: str, timeout: int) -> AgentResult:
+    async def _try_execute(
+        self, agent_name: str, goal: str, timeout: int, task=None
+    ) -> AgentResult:
         """尝试用指定 Agent 执行"""
         info = self._adapters.get(agent_name)
         if not info:
@@ -240,8 +258,9 @@ class AgentRouter:
             else:
                 # 使用实际适配器
                 adapter = info["instance"]
-                from core.task import Task
-                task = Task(prompt=goal)
+                if task is None:
+                    from core.task import Task as _Task
+                    task = _Task(prompt=goal)
                 task_result = await adapter.run(task)
                 success = task_result.success
                 output = task_result.output
