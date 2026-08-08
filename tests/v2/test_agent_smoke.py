@@ -109,7 +109,7 @@ class TestHardTimeout:
 
 
 class TestRealAgentSmoke:
-    """真实 Agent 冒烟 — claude/codex 可用时验证硬超时 + 真实启动"""
+    """真实 Agent 冒烟 — 需真实 CLI，默认跳过（-m smoke 单独跑）"""
 
     def _find_agent_cli(self):
         """返回 Agent CLI 的完整路径（必须真实可执行）"""
@@ -120,6 +120,7 @@ class TestRealAgentSmoke:
                 return path
         return None
 
+    @pytest.mark.smoke
     @pytest.mark.asyncio
     async def test_real_agent_hard_timeout(self):
         """真实 Agent 调用带硬超时，且进程真实启动"""

@@ -90,8 +90,9 @@ jobs:
         run: |
           for i in $(seq 1 20); do
             echo "=== 取消测试第 $i/20 次 ==="
+            # pytest-timeout 已安装，--timeout=20 是硬超时保护（防挂起）
             python -m pytest tests/v2/test_process_wrapper.py::TestProcessWrapper::test_cancel -q \
-              --timeout=20 2>/dev/null || python -m pytest tests/v2/test_process_wrapper.py::TestProcessWrapper::test_cancel -q
+              --timeout=20
             if [ $? -ne 0 ]; then
               echo "取消测试第 $i 次失败"
               exit 1

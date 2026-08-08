@@ -52,3 +52,8 @@ build-backend = "setuptools.build_meta"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+# 真实 Agent 冒烟默认排除（需要真实 CLI/账号），用 `-m smoke` 单独跑
+addopts = "-m 'not smoke'"
+markers = [
+    "smoke: 真实 Agent 冒烟测试（需本机安装 claude/codex 等，默认跳过）",
+]
