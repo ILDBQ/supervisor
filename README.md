@@ -304,6 +304,8 @@ python -m pytest tests/
 ### 切换 V2 为默认前的门槛
 
 1. **CI 全绿**：Windows + Ubuntu × Python 3.11/3.12，含安装 OpenSSL 的远程 Worker 测试链
+   - ✅ Windows 3.11/3.12 + cancel×20 全绿（含 .cmd shim 回归测试）
+   - ⏳ Ubuntu 被 GitHub 托管 runner 反复在安装阶段回收（基础设施问题，已加 `retry-on`，待 infra 恢复后验证）
 2. **Windows 取消测试**：连续运行 20 次无挂起 ✅
 3. **V2 真实 Agent 冒烟**：硬超时 + 可靠清理 ✅
 4. **功能对等**：Legacy 常用命令在 V2 中达到功能对等 ✅（见 [LEGACY-V2-PARITY.md](LEGACY-V2-PARITY.md)）
