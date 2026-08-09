@@ -1,0 +1,141 @@
+"""v2 daemon 命令 — 常驻控制平面生命周期"""
+
+from __future__ import annotations
+
+import asyncio
+import click
+from rich.console import Console
+from rich.panel import Panel
+
+console = Console()
+
+
+@click.group()
+def daemon():
+    """Control Plane 常驻进程管理"""
+
+
+@daemon.command()
+@click.option("--port", default=0, help="监听端口（0=自动）")
+@click.option("--foreground", is_flag=True, help="前台运行（不自动后台化）")
+def start(port: int, foreground: bool):
+    """启动 daemon（单实例）"""
+    from control.daemon import DaemonLock
+
+    lock = DaemonLock()
+    running = lock.is_running()
+    if running:
+        console.print(f"[red]daemon 已在运行[/red] (pid={running.pid}, token={running.token[:6]}..., port={running.port})")
+        return
+
+    info = lock.acquire(port=port)
+    if info is None:
+        console.print("[red]获取锁失败，daemon 可能已在运行[/red]")
+        return
+
+    console.print(f"[green]daemon 启动[/green] (pid={info.pid}, token={info.token[:6]}...)")
+
+    try:
+        # 运行 daemon 事件循环（前台）
+        asyncio.run(_run_daemon(lock, info, port))
+    except KeyboardInterrupt:
+        console.print("\n[yellow]daemon 已停止[/yellow]")
+        lock.release()
+
+
+@daemon.command()
+def stop():
+    """停止 daemon"""
+    from control.daemon import DaemonLock
+    from control.client import IPCClient, IPCError
+
+    lock = DaemonLock()
+    running = lock.is_running()
+    if not running:
+        console.print("[yellow]daemon 未在运行[/yellow]")
+        return
+
+    try:
+        asyncio.run(_call_daemon(running, "daemon.shutdown", {}))
+        console.print(f"[green]已请求 daemon 停止[/green] (pid={running.pid})")
+    except IPCError as e:
+        console.print(f"[red]停止请求失败: {e}[/red]")
+        # IPC 失败，尝试直接释放锁（daemon 可能已死）
+        if not lock.is_running():
+            console.print("[yellow]检测到 daemon 已退出，清理残留锁[/yellow]")
+
+
+@daemon.command()
+def status():
+    """查看 daemon 状态"""
+    from control.daemon import DaemonLock
+    from control.client import IPCClient, IPCError
+
+    lock = DaemonLock()
+    running = lock.is_running()
+    if not running:
+        console.print("[yellow]daemon 未在运行[/yellow]")
+        console.print(f"  锁文件: {lock.lock_path}")
+        return
+
+    console.print(Panel(
+        f"[bold]daemon 运行中[/bold]\n"
+        f"  PID: {running.pid}\n"
+        f"  Token: {running.token}\n"
+        f"  启动: {running.started_at}\n"
+        f"  端口: {running.port}\n"
+        f"  锁文件: {lock.lock_path}",
+        title="Control Plane",
+        border_style="cyan",
+    ))
+
+    # 探活
+    try:
+        result = asyncio.run(_call_daemon(running, "ping", {}))
+        console.print(f"[green]IPC 正常[/green] (pong: {result})")
+    except IPCError as e:
+        console.print(f"[yellow]IPC 探活失败: {e}[/yellow]")
+
+
+# ── 内部 ──────────────────────────────────────────
+
+async def _run_daemon(lock, info, port: int) -> None:
+    """daemon 主循环（切片1: auth + ping）"""
+    from control.server import ControlServer
+
+    server = ControlServer(token=info.token, port=port)
+
+    # 切片1 处理器
+    def handle_ping(params):
+        return {"pong": True, "pid": __import__("os").getpid()}
+
+    stop_event = asyncio.Event()
+
+    def handle_shutdown(params):
+        stop_event.set()
+        return {"shutting_down": True}
+
+    server.register("ping", handle_ping)
+    server.register("daemon.shutdown", handle_shutdown)
+
+    bound_port = await server.start()
+    lock.refresh(port=bound_port)
+    console.print(f"[dim]监听 127.0.0.1:{bound_port} (token={info.token[:6]}...)[/dim]")
+
+    try:
+        # 等待停止信号（或 Ctrl+C）
+        await stop_event.wait()
+    finally:
+        await server.stop()
+        lock.release()
+        console.print("[green]daemon 已干净退出[/green]")
+
+
+async def _call_daemon(running, method: str, params: dict):
+    """通过 IPC 调用 daemon 方法"""
+    from control.client import IPCClient
+    client = await IPCClient.connect("127.0.0.1", running.port, running.token)
+    try:
+        return await client.call(method, params)
+    finally:
+        await client.close()

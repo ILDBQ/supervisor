@@ -46,6 +46,11 @@ def v2():
     pass
 
 
+# 挂载 daemon 子组（Control Plane 生命周期）
+from cli.daemon import daemon as _daemon_group
+v2.add_command(_daemon_group)
+
+
 @v2.command()
 @click.argument("goal")
 @click.option("--timeout", "-t", default=300, help="超时秒数")
