@@ -176,10 +176,11 @@ def cancel(task_id: str):
 # ── 内部 ──────────────────────────────────────────
 
 async def _run_daemon(lock, info, port: int) -> None:
-    """daemon 主循环（切片2: + task.submit/status）"""
+    """daemon 主循环（切片4: + scheduler 常驻）"""
     from control.server import ControlServer
     from control.handlers import register_runtime_handlers
     from core.v2.runtime import V2Runtime
+    from core.v2.scheduler import V2Scheduler
 
     server = ControlServer(token=info.token, port=port)
     runtime = V2Runtime()
@@ -187,14 +188,32 @@ async def _run_daemon(lock, info, port: int) -> None:
 
     register_runtime_handlers(server, runtime, stop_event)
 
+    # 调度器：常驻 tick，submit 走 runtime
+    scheduler = V2Scheduler(submit=runtime.submit)
+
+    # 调度 IPC（切片4）
+    def handle_schedule_list(params):
+        return [{
+            "id": s.id, "prompt": s.prompt[:50], "schedule": s.schedule,
+            "enabled": s.enabled, "next_run": s.next_run, "run_count": s.run_count,
+        } for s in scheduler.list()]
+
+    server.register("schedule.list", handle_schedule_list)
+
     bound_port = await server.start()
     lock.refresh(port=bound_port)
     console.print(f"[dim]监听 127.0.0.1:{bound_port} (token={info.token[:6]}...)[/dim]")
 
+    # 崩溃恢复 + 常驻调度
+    recovered = scheduler.recover()
+    if recovered:
+        console.print(f"[yellow]崩溃恢复: 重提 {recovered} 个调度 intent[/yellow]")
+    await scheduler.start()
+
     try:
-        # 等待停止信号（或 Ctrl+C）
         await stop_event.wait()
     finally:
+        await scheduler.stop()
         await server.stop()
         lock.release()
         console.print("[green]daemon 已干净退出[/green]")

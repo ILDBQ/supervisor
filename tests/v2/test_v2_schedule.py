@@ -18,10 +18,11 @@ class TestV2Scheduler:
                 yield s, calls
             finally:
                 # 关闭 SQLite 连接，避免 tempdir 清理失败
-                try:
-                    s._store._local.conn.close()
-                except Exception:
-                    pass
+                for obj in (s._store, s._outbox):
+                    try:
+                        obj._local.conn.close()
+                    except Exception:
+                        pass
 
     def test_add(self, scheduler):
         s, calls = scheduler
@@ -62,40 +63,149 @@ class TestV2Scheduler:
         with tempfile.TemporaryDirectory() as tmp:
             calls = []
             s = V2Scheduler(submit=calls.append, db_path=os.path.join(tmp, "sched.db"))
-            # 创建一个 1 秒内触发的 interval 任务
-            item = s.add("触发的任务", "interval:1")
-            # 手动把 next_run 设为过去，强制触发
-            from datetime import datetime
-            item.next_run = datetime.now().isoformat()
-            s._store.save(item)
+            try:
+                # 创建一个 1 秒内触发的 interval 任务
+                item = s.add("触发的任务", "interval:1")
+                # 手动把 next_run 设为过去，强制触发
+                from datetime import datetime
+                item.next_run = datetime.now().isoformat()
+                s._store.save(item)
 
-            await s._check()  # 手动跑一次检查
-            assert len(calls) == 1
-            assert calls[0] == "触发的任务"
-            # run_count 应增加
-            assert s.list()[0].run_count == 1
-            s._store._local.conn.close()
+                await s._check()  # 手动跑一次检查
+                assert len(calls) == 1
+                assert calls[0] == "触发的任务"
+                # run_count 应增加
+                assert s.list()[0].run_count == 1
+            finally:
+                for obj in (s._store, s._outbox):
+                    try:
+                        obj._local.conn.close()
+                    except Exception:
+                        pass
 
     @pytest.mark.asyncio
     async def test_disabled_not_triggered(self):
         with tempfile.TemporaryDirectory() as tmp:
             calls = []
             s = V2Scheduler(submit=calls.append, db_path=os.path.join(tmp, "sched.db"))
-            item = s.add("禁用任务", "interval:1")
-            item.enabled = False
-            from datetime import datetime
-            item.next_run = datetime.now().isoformat()
-            s._store.save(item)
+            try:
+                item = s.add("禁用任务", "interval:1")
+                item.enabled = False
+                from datetime import datetime
+                item.next_run = datetime.now().isoformat()
+                s._store.save(item)
 
-            await s._check()
-            assert len(calls) == 0  # 禁用的不触发
-            s._store._local.conn.close()
+                await s._check()
+                assert len(calls) == 0  # 禁用的不触发
+            finally:
+                for obj in (s._store, s._outbox):
+                    try:
+                        obj._local.conn.close()
+                    except Exception:
+                        pass
 
     def test_v2_isolated_db(self):
         """V2 调度器用独立数据库"""
         with tempfile.TemporaryDirectory() as tmp:
             db = os.path.join(tmp, "v2_sched.db")
             s = V2Scheduler(submit=lambda p: None, db_path=db)
-            s.add("任务", "interval:60")
-            assert os.path.exists(db)  # v2 独立库
-            s._store._local.conn.close()
+            try:
+                s.add("任务", "interval:60")
+                assert os.path.exists(db)  # v2 独立库
+            finally:
+                for obj in (s._store, s._outbox):
+                    try:
+                        obj._local.conn.close()
+                    except Exception:
+                        pass
+
+
+class TestOutboxIdempotency:
+    """切片4：dispatch intent 幂等 + 崩溃恢复"""
+
+    def _make(self, tmp):
+        calls = []
+        s = V2Scheduler(submit=calls.append, db_path=os.path.join(tmp, "sched.db"))
+        return s, calls
+
+    @pytest.mark.asyncio
+    async def test_same_scheduled_run_not_duplicated(self):
+        """已 dispatch 的 scheduled_run 不被重复触发"""
+        with tempfile.TemporaryDirectory() as tmp:
+            s, calls = self._make(tmp)
+            try:
+                scheduled_run = "2026-01-01T00:00:00"  # 过去时间
+                item = s.add("任务", "interval:1")
+                item.next_run = scheduled_run
+                s._store.save(item)
+
+                # 预置一个已 dispatched 的 intent（模拟之前已提交过）
+                intent_id = s._outbox.add(item.id, scheduled_run, "任务")
+                s._outbox.mark_dispatched(intent_id)
+                assert s._outbox.has_dispatched(item.id, scheduled_run)
+
+                # 跑 _check → 该次调度已 dispatch，不应重复提交
+                await s._check()
+                assert len(calls) == 0, "已 dispatch 的调度不应重复提交"
+            finally:
+                for obj in (s._store, s._outbox):
+                    try:
+                        obj._local.conn.close()
+                    except Exception:
+                        pass
+
+    @pytest.mark.asyncio
+    async def test_crash_between_intent_and_submit_recovered(self):
+        """提交前崩溃 → recover 重提 pending intent"""
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+            # 第一次：submit 抛异常（模拟提交前崩溃），intent 保持 pending
+            s = V2Scheduler(submit=lambda p: (_ for _ in ()).throw(RuntimeError("crash")),
+                            db_path=os.path.join(tmp, "sched.db"))
+            try:
+                item = s.add("任务", "interval:1")
+                item.next_run = "2026-01-01T00:00:00"
+                s._store.save(item)
+                await s._check()  # submit 抛异常 → intent pending
+                # intent 应存在且 pending
+                pending = s._outbox.list_pending()
+                assert len(pending) == 1
+            finally:
+                for obj in (s._store, s._outbox):
+                    try:
+                        obj._local.conn.close()
+                    except Exception:
+                        pass
+
+            # 第二次：新 scheduler（模拟重启），submit 正常 → recover 重提
+            s2, calls2 = self._make(tmp)
+            try:
+                recovered = s2.recover()
+                assert recovered == 1
+                assert len(calls2) == 1
+                assert calls2[0] == "任务"
+                # 恢复后无 pending
+                assert len(s2._outbox.list_pending()) == 0
+            finally:
+                for obj in (s2._store, s2._outbox):
+                    try:
+                        obj._local.conn.close()
+                    except Exception:
+                        pass
+
+    def test_outbox_add_idempotent(self):
+        """DispatchOutbox.add 对同 (schedule_id, scheduled_run) 幂等"""
+        with tempfile.TemporaryDirectory() as tmp:
+            s = V2Scheduler(submit=lambda p: None, db_path=os.path.join(tmp, "sched.db"))
+            try:
+                outbox = s._outbox
+                outbox.add("sched-1", "2026-01-01T00:00:00", "任务")
+                outbox.add("sched-1", "2026-01-01T00:00:00", "任务")  # 同 key
+                pending = outbox.list_pending()
+                assert len(pending) == 1, "同一次调度不应有两条 intent"
+            finally:
+                for obj in (s._store, s._outbox):
+                    try:
+                        obj._local.conn.close()
+                    except Exception:
+                        pass
