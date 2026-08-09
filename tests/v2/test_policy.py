@@ -109,6 +109,52 @@ class TestAuthorizationGrant:
         assert not engine.revoke_grant("nonexistent")
 
 
+class TestWindowsRules:
+    """评审补全：Windows 危险命令策略"""
+
+    @pytest.fixture
+    def engine(self):
+        return PolicyEngine()
+
+    def test_remove_item_recurse(self, engine):
+        r = engine.check_command("Remove-Item -Path C:\\temp -Recurse -Force")
+        assert r.requires_approval
+
+    def test_taskkill_force(self, engine):
+        r = engine.check_command("taskkill /F /PID 1234")
+        assert r.requires_approval
+
+    def test_stop_process_force(self, engine):
+        r = engine.check_command("Stop-Process -Name evil -Force")
+        assert r.requires_approval
+
+    def test_diskpart(self, engine):
+        r = engine.check_command("diskpart /s script.txt")
+        assert r.risk_level == RiskLevel.R4_CRITICAL
+        assert r.requires_second_approval
+
+    def test_net_user(self, engine):
+        r = engine.check_command("net user hacker pass /add")
+        assert r.requires_approval
+
+    def test_reg_hklm(self, engine):
+        r = engine.check_command("reg add HKLM\\Software\\Bad")
+        assert r.requires_approval
+
+    def test_del_force(self, engine):
+        r = engine.check_command("del /f system32\\evil.exe")
+        assert r.requires_approval
+
+    def test_icacls(self, engine):
+        r = engine.check_command("icacls C:\\Windows\\System32 /grant Everyone:F")
+        assert r.requires_approval
+
+    def test_systemctl_not_escalated(self, engine):
+        """systemctl restart 应保持 R3，不误升 R4"""
+        r = engine.check_command("systemctl restart nginx")
+        assert r.risk_level == RiskLevel.R3_HIGH
+
+
 class TestRiskLevels:
     def test_risk_order(self):
         assert PolicyEngine._risk_level_index(RiskLevel.R0_NONE) < \

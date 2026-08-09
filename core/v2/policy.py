@@ -109,6 +109,31 @@ class PolicyEngine:
         PolicyRule(r"touch\s+", RiskLevel.R1_LOW, "创建文件"),
         PolicyRule(r"mv\s+", RiskLevel.R1_LOW, "移动文件"),
         PolicyRule(r"cp\s+", RiskLevel.R1_LOW, "复制文件"),
+
+        # ── Windows 规则 ──
+        # R4: 系统级破坏
+        PolicyRule(r"diskpart\s+|format\s+\w:", RiskLevel.R4_CRITICAL, "Windows 磁盘操作"),
+        PolicyRule(r"net\s+user\s+|net\s+localgroup\s+|net\s+user\b", RiskLevel.R4_CRITICAL, "Windows 用户管理"),
+        PolicyRule(r"reg\s+add\s+HKLM", RiskLevel.R4_CRITICAL, "修改注册表 HKLM"),
+        PolicyRule(r"sc\s+(create|delete)\s+", RiskLevel.R4_CRITICAL, "创建/删除 Windows 服务"),
+        PolicyRule(r"shutdown\s+/[rfs]", RiskLevel.R4_CRITICAL, "Windows 关机/重启"),
+
+        # R3: 强破坏性操作
+        PolicyRule(r"Remove-Item\s+.*-Recurse", RiskLevel.R3_HIGH, "PowerShell 递归删除"),
+        PolicyRule(r"Remove-Item\s+.*-Force", RiskLevel.R3_HIGH, "PowerShell 强制删除"),
+        PolicyRule(r"rmdir\s+/s", RiskLevel.R3_HIGH, "递归删除目录"),
+        PolicyRule(r"del\s+/[fq]", RiskLevel.R3_HIGH, "强制删除文件"),
+        PolicyRule(r"taskkill\s+/f", RiskLevel.R3_HIGH, "强制终止进程"),
+        PolicyRule(r"Stop-Process\s+.*-Force", RiskLevel.R3_HIGH, "PowerShell 强制终止进程"),
+        PolicyRule(r"icacls\s+|takeown\s+", RiskLevel.R3_HIGH, "修改文件权限/所有权"),
+        PolicyRule(r"powershell\s+.*-EncodedCommand", RiskLevel.R3_HIGH, "PowerShell 编码命令"),
+
+        # R2: 需注意
+        PolicyRule(r"Remove-Item\s+", RiskLevel.R2_MEDIUM, "PowerShell 删除"),
+        PolicyRule(r"rmdir\s+|rd\s+", RiskLevel.R2_MEDIUM, "删除目录"),
+        PolicyRule(r"del\s+", RiskLevel.R2_MEDIUM, "删除文件"),
+        PolicyRule(r"taskkill\s+|Stop-Process\s+", RiskLevel.R2_MEDIUM, "终止进程"),
+        PolicyRule(r"reg\s+add\s+HKCU", RiskLevel.R2_MEDIUM, "修改注册表 HKCU"),
     ]
 
     # 允许的路径前缀
