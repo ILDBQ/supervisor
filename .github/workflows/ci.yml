@@ -16,8 +16,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     # 单 job 硬上限，防止 runner 挂起拖死整个 run
     timeout-minutes: 20
-    # GitHub 托管 runner 偶发被回收（尤其 Ubuntu）→ 自动重试
-    retry-on: [runner-availability]
     strategy:
       fail-fast: false
       max-parallel: 2
