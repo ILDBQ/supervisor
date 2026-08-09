@@ -97,26 +97,72 @@ def status():
         console.print(f"[yellow]IPC 探活失败: {e}[/yellow]")
 
 
+@daemon.command()
+@click.argument("goal")
+@click.option("--timeout", "-t", default=300, help="任务超时秒数")
+def submit(goal: str, timeout: int):
+    """提交任务到 daemon（后台执行，立即返回 task_id）"""
+    from control.daemon import DaemonLock
+    from control.client import IPCClient, IPCError
+
+    lock = DaemonLock()
+    running = lock.is_running()
+    if not running:
+        console.print("[red]daemon 未在运行，先执行 `v2 daemon start`[/red]")
+        return
+
+    try:
+        result = asyncio.run(_call_daemon(
+            running, "task.submit", {"goal": goal, "timeout": timeout}
+        ))
+        console.print(f"[green]已提交:[/green] {result['task_id']}")
+        console.print(f"  查询状态: v2 daemon task-status {result['task_id'][:8]}")
+    except IPCError as e:
+        console.print(f"[red]提交失败: {e}[/red]")
+
+
+@daemon.command(name="task-status")
+@click.argument("task_id")
+def task_status(task_id: str):
+    """查询 daemon 中任务状态"""
+    from control.daemon import DaemonLock
+    from control.client import IPCClient, IPCError
+
+    lock = DaemonLock()
+    running = lock.is_running()
+    if not running:
+        console.print("[red]daemon 未在运行[/red]")
+        return
+
+    try:
+        result = asyncio.run(_call_daemon(
+            running, "task.status", {"task_id": task_id}
+        ))
+        console.print(Panel(
+            f"[bold]Task:[/bold] {result['id']}\n"
+            f"[bold]Goal:[/bold] {result['goal'][:60]}\n"
+            f"[bold]Status:[/bold] {result['status']}\n"
+            f"[bold]Created:[/bold] {result['created_at']}",
+            title="Task Status",
+            border_style="cyan",
+        ))
+    except IPCError as e:
+        console.print(f"[red]查询失败: {e}[/red]")
+
+
 # ── 内部 ──────────────────────────────────────────
 
 async def _run_daemon(lock, info, port: int) -> None:
-    """daemon 主循环（切片1: auth + ping）"""
+    """daemon 主循环（切片2: + task.submit/status）"""
     from control.server import ControlServer
+    from control.handlers import register_runtime_handlers
+    from core.v2.runtime import V2Runtime
 
     server = ControlServer(token=info.token, port=port)
-
-    # 切片1 处理器
-    def handle_ping(params):
-        return {"pong": True, "pid": __import__("os").getpid()}
-
+    runtime = V2Runtime()
     stop_event = asyncio.Event()
 
-    def handle_shutdown(params):
-        stop_event.set()
-        return {"shutting_down": True}
-
-    server.register("ping", handle_ping)
-    server.register("daemon.shutdown", handle_shutdown)
+    register_runtime_handlers(server, runtime, stop_event)
 
     bound_port = await server.start()
     lock.refresh(port=bound_port)

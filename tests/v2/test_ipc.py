@@ -8,6 +8,7 @@ import pytest
 from control.protocol import make_request, make_response
 from control.server import ControlServer
 from control.client import IPCClient, IPCError
+from control.handlers import register_runtime_handlers
 
 
 class TestProtocol:
@@ -63,6 +64,62 @@ class TestServerAuth:
         client = await IPCClient.connect("127.0.0.1", port, "secret-token")
         with pytest.raises(IPCError, match="未知方法"):
             await client.call("nonexistent")
+        await client.close()
+
+
+class TestTaskViaIPC:
+    """切片2：跨进程 task.submit/status/list"""
+
+    @pytest.fixture
+    async def server_with_runtime(self):
+        """in-process server + 快速 MockRuntime"""
+        import tempfile as _tf
+        from core.v2.runtime import V2Runtime
+        from tests.v2.conftest import MockRouter
+
+        with _tf.TemporaryDirectory() as tmp:
+            runtime = V2Runtime(v2_dir=tmp, router=MockRouter(success=True, output="mock"))
+            srv = ControlServer(token="t2-token", port=0)
+            register_runtime_handlers(srv, runtime)
+            port = await srv.start()
+            yield srv, port, runtime
+            await srv.stop()
+
+    @pytest.mark.asyncio
+    async def test_submit_returns_task_id(self, server_with_runtime):
+        srv, port, runtime = server_with_runtime
+        client = await IPCClient.connect("127.0.0.1", port, "t2-token")
+        result = await client.call("task.submit", {"goal": "写一个函数", "timeout": 10})
+        assert result["task_id"]
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_status_after_submit(self, server_with_runtime):
+        srv, port, runtime = server_with_runtime
+        client = await IPCClient.connect("127.0.0.1", port, "t2-token")
+        task_id = (await client.call("task.submit", {"goal": "测试任务", "timeout": 10}))["task_id"]
+        status = await client.call("task.status", {"task_id": task_id})
+        assert status["id"] == task_id
+        assert status["goal"] == "测试任务"
+        assert status["status"] in ("ready_for_review", "failed", "running")
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_list_tasks(self, server_with_runtime):
+        srv, port, runtime = server_with_runtime
+        client = await IPCClient.connect("127.0.0.1", port, "t2-token")
+        await client.call("task.submit", {"goal": "任务A", "timeout": 10})
+        await client.call("task.submit", {"goal": "任务B", "timeout": 10})
+        tasks = await client.call("task.list", {"limit": 10})
+        assert len(tasks) >= 2
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_status_nonexistent_error(self, server_with_runtime):
+        srv, port, runtime = server_with_runtime
+        client = await IPCClient.connect("127.0.0.1", port, "t2-token")
+        with pytest.raises(IPCError, match="不存在"):
+            await client.call("task.status", {"task_id": "nonexistent"})
         await client.close()
 
 
