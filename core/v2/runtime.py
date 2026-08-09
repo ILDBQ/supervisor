@@ -228,6 +228,17 @@ class V2Runtime:
             return True
         return bool(running)
 
+    async def shutdown(self) -> int:
+        """优雅关闭：取消所有运行中的后台任务，返回取消数"""
+        cancelled = 0
+        for task_id in list(self._running.keys()):
+            try:
+                await self.cancel_task(task_id)
+                cancelled += 1
+            except Exception:
+                pass
+        return cancelled
+
     async def retry_task(self, task_id: str, timeout: int = 300) -> str | None:
         """重试任务（复用 task_id，重新规划执行）
 

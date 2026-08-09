@@ -218,6 +218,27 @@ class TestCancelViaIPC:
             await client.call("task.cancel", {"task_id": "nonexistent"})
         await client.close()
 
+    @pytest.mark.asyncio
+    async def test_runtime_shutdown_kills_tasks(self, server_slow):
+        """daemon 退出时 shutdown 应取消运行中任务"""
+        srv, port, runtime, adapter = server_slow
+        client = await IPCClient.connect("127.0.0.1", port, "c3-token")
+        task_id = (await client.call("task.submit", {"goal": "慢任务", "timeout": 60}))["task_id"]
+
+        # 等子进程启动
+        await asyncio.sleep(0.8)
+        assert len(adapter._processes) == 1
+
+        # 模拟 daemon shutdown
+        cancelled = await runtime.shutdown()
+        assert cancelled >= 1
+        # 进程被终止
+        assert len(adapter._processes) == 0, f"shutdown 后仍有进程: {adapter._processes}"
+        # 状态 CANCELLED
+        status = (await client.call("task.status", {"task_id": task_id}))["status"]
+        assert status == "cancelled"
+        await client.close()
+
 
 class TestAsyncApproval:
     """切片5：跨会话异步审批"""

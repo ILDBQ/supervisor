@@ -289,6 +289,13 @@ async def _run_daemon(lock, info, port: int) -> None:
     try:
         await stop_event.wait()
     finally:
+        # 优雅关闭：取消运行中任务 → 停调度 → 停 server → 释放锁
+        try:
+            cancelled = await runtime.shutdown()
+            if cancelled:
+                console.print(f"[yellow]已取消 {cancelled} 个运行中任务[/yellow]")
+        except Exception:
+            pass
         await scheduler.stop()
         await server.stop()
         lock.release()
