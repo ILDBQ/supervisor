@@ -53,10 +53,15 @@ class DispatchOutbox:
                 scheduled_run TEXT NOT NULL,
                 goal TEXT NOT NULL,
                 status TEXT DEFAULT 'pending',  -- pending / dispatched
+                task_id TEXT DEFAULT '',        -- 提交后的 task_id（防重复执行）
                 created_at TEXT NOT NULL,
                 UNIQUE(schedule_id, scheduled_run)
             )
         """)
+        # 兼容旧表（无 task_id 列）
+        cols = [r[1] for r in self._conn.execute("PRAGMA table_info(dispatch_intent)")]
+        if "task_id" not in cols:
+            self._conn.execute("ALTER TABLE dispatch_intent ADD COLUMN task_id TEXT DEFAULT ''")
         self._conn.commit()
 
     def add(self, schedule_id: str, scheduled_run: str, goal: str) -> str:
@@ -69,6 +74,14 @@ class DispatchOutbox:
         """, (intent_id, schedule_id, scheduled_run, goal, datetime.now().isoformat()))
         self._conn.commit()
         return intent_id
+
+    def record_task(self, intent_id: str, task_id: str) -> None:
+        """记录提交后的 task_id（提交成功但未标记 dispatched 时防重复）"""
+        self._conn.execute(
+            "UPDATE dispatch_intent SET task_id=? WHERE id=?",
+            (task_id, intent_id),
+        )
+        self._conn.commit()
 
     def mark_dispatched(self, intent_id: str) -> None:
         """标记 intent 已提交"""
@@ -168,8 +181,10 @@ class V2Scheduler:
                 # 1. 写 outbox intent（崩溃后可恢复）
                 intent_id = self._outbox.add(s.id, scheduled_run, s.prompt)
                 try:
-                    # 2. 提交 V2 Task
-                    self._submit(s.prompt)
+                    # 2. 提交 V2 Task，记录 task_id（防提交后崩溃导致恢复重复）
+                    task_id = self._submit(s.prompt)
+                    if task_id:
+                        self._outbox.record_task(intent_id, task_id)
                     # 3. 标记已提交
                     self._outbox.mark_dispatched(intent_id)
                 except Exception as e:
@@ -184,7 +199,10 @@ class V2Scheduler:
                 self._store.save(s)
 
     def recover(self) -> int:
-        """崩溃恢复：重提所有 pending intent（at-least-once）
+        """崩溃恢复：重提 pending intent（at-least-once）
+
+        已记录 task_id 的 intent（提交成功但未标记）不重复提交，只标记 dispatched，
+        避免恢复时重复执行。
 
         Returns:
             恢复提交的数量
@@ -193,7 +211,13 @@ class V2Scheduler:
         recovered = 0
         for intent in pending:
             try:
-                self._submit(intent["goal"])
+                if intent.get("task_id"):
+                    # 已提交过（有 task_id）→ 只标记，不重复执行
+                    self._outbox.mark_dispatched(intent["id"])
+                    continue
+                task_id = self._submit(intent["goal"])
+                if task_id:
+                    self._outbox.record_task(intent["id"], task_id)
                 self._outbox.mark_dispatched(intent["id"])
                 recovered += 1
                 logging.info(f"恢复调度 intent: {intent['id'][:8]}")

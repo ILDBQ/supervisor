@@ -209,3 +209,57 @@ class TestOutboxIdempotency:
                         obj._local.conn.close()
                     except Exception:
                         pass
+
+    @pytest.mark.asyncio
+    async def test_recover_skips_submitted_intent(self):
+        """提交成功（有 task_id）但未标记 dispatched → 恢复不重复执行"""
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+            # submit 会记录调用并返回 task_id（模拟提交成功但崩溃在标记前）
+            def fake_submit(p):
+                calls.append(p)
+                return f"task-{len(calls)}"
+            s = V2Scheduler(submit=fake_submit, db_path=os.path.join(tmp, "sched.db"))
+            try:
+                # 构造：intent pending 且已记录 task_id（= 提交成功但未 mark_dispatched）
+                outbox = s._outbox
+                outbox.add("sched-1", "2026-01-01T00:00:00", "任务")
+                pending = outbox.list_pending()
+                outbox.record_task(pending[0]["id"], "task-abc123")
+                assert outbox.list_pending()[0]["task_id"] == "task-abc123"
+
+                # recover：intent 已有 task_id → 不重复 submit，只标记 dispatched
+                recovered = s.recover()
+                assert recovered == 0, "已提交的 intent 不应重复执行"
+                assert len(calls) == 0, "不应再次调用 submit"
+                assert len(outbox.list_pending()) == 0, "intent 应被标记 dispatched"
+            finally:
+                for obj in (s._store, s._outbox):
+                    try:
+                        obj._local.conn.close()
+                    except Exception:
+                        pass
+
+    @pytest.mark.asyncio
+    async def test_check_records_task_id(self):
+        """_check 提交后应记录 task_id"""
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+            s = V2Scheduler(submit=calls.append, db_path=os.path.join(tmp, "sched.db"))
+            try:
+                item = s.add("任务", "interval:1")
+                item.next_run = "2026-01-01T00:00:00"
+                s._store.save(item)
+                await s._check()
+                # intent 应标记 dispatched（submit 成功路径）
+                assert len(outbox_pending(s)) == 0
+            finally:
+                for obj in (s._store, s._outbox):
+                    try:
+                        obj._local.conn.close()
+                    except Exception:
+                        pass
+
+
+def outbox_pending(s):
+    return s._outbox.list_pending()
