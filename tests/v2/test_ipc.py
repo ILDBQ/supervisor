@@ -8,7 +8,7 @@ import pytest
 from control.protocol import make_request, make_response
 from control.server import ControlServer
 from control.client import IPCClient, IPCError
-from control.handlers import register_runtime_handlers
+from control.handlers import register_runtime_handlers, register_approval_handlers
 from adapters.base import BaseAdapter, TaskResult
 from core.task import Task
 
@@ -327,6 +327,85 @@ class TestAsyncApproval:
         with pytest.raises(IPCError, match="不存在"):
             await client.call("approval.resolve", {"req_id": "nonexistent", "approved": True})
         await client.close()
+
+
+class TestDurableApproval:
+    """切片5 加固：审批落库 + daemon 重启后可见"""
+
+    def _make_handler(self, tmp):
+        from control.approval_store import ApprovalStore
+        from control.handlers import AsyncApprovalHandler
+        store = ApprovalStore(db_path=os.path.join(tmp, "approvals.db"))
+        return AsyncApprovalHandler(store=store), store
+
+    @pytest.mark.asyncio
+    async def test_approval_persisted_across_restart(self):
+        """审批请求落库后，新 handler（模拟重启）仍可见"""
+        import tempfile as _tf
+        from core.v2.runtime import V2Runtime
+        from tests.v2.conftest import MockRouter
+
+        # Windows 下 SQLite WAL 文件偶发在 tempdir 清理时仍被锁，忽略清理错误
+        with _tf.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            # 第一个 daemon 实例：提交危险任务，产生审批
+            runtime = V2Runtime(v2_dir=tmp, router=MockRouter(success=True, output="mock"))
+            handler1, store1 = self._make_handler(tmp)
+            runtime.set_approval_handler(handler1)
+            store2 = None
+
+            srv = ControlServer(token="da-token", port=0)
+            register_runtime_handlers(srv, runtime)
+            register_approval_handlers(srv, handler1)
+            port = await srv.start()
+
+            try:
+                client = await IPCClient.connect("127.0.0.1", port, "da-token")
+                task_id = (await client.call("task.submit", {"goal": "sudo rm -rf /etc 清理", "timeout": 10}))["task_id"]
+
+                # 等审批请求落库
+                req_id = None
+                for _ in range(40):
+                    result = await client.call("approval.list", {})
+                    pending = result.get("pending", [])
+                    if pending:
+                        req_id = pending[0]["id"]
+                        break
+                    await asyncio.sleep(0.1)
+                assert req_id
+
+                # 模拟 daemon 重启：新 handler + 同一 store，仍能看到 pending
+                handler2, store2 = self._make_handler(tmp)
+                assert handler2.pending_count() >= 1
+                pending = handler2.list_pending()
+                assert any(p["id"] == req_id for p in pending), "重启后审批请求应仍可见"
+
+                # 重启后决议：标记落库（无 live 任务）
+                resolved = handler2.resolve(req_id, approved=True)
+                assert resolved
+                assert handler2.pending_count() == 0
+
+                await client.close()
+            finally:
+                await srv.stop()
+                # 逆序关闭（先关后开的连接，避免多连接下 WAL 锁文件）
+                for st in (store2, store1):
+                    if st is not None:
+                        st.close()
+
+    def test_store_save_and_resolve(self):
+        """ApprovalStore 基础 CRUD"""
+        import tempfile as _tf
+        with _tf.TemporaryDirectory() as tmp:
+            handler, store = self._make_handler(tmp)
+            try:
+                store.save("req-1", "attempt-1", "COMMAND_EXEC", "sudo x", "R4", "危险")
+                assert store.pending_count() == 1
+                assert len(store.list_pending()) == 1
+                store.mark_resolved("req-1", "approved")
+                assert store.pending_count() == 0
+                assert store.get("req-1")["status"] == "approved"
+            finally:
+                store.close()
 
 
 class TestDaemonLifecycle:

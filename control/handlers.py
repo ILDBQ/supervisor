@@ -11,24 +11,34 @@ from typing import Any
 
 
 class AsyncApprovalHandler:
-    """跨会话异步审批处理器
+    """跨会话异步审批处理器（持久化到 SQLite）
 
-    daemon 的 runtime 用它：任务遇危险操作 → 注册 pending 请求 → 等待
-    用户通过 IPC (approval.resolve) 决议 → 恢复执行。
+    daemon 的 runtime 用它：任务遇危险操作 → 注册 pending 请求（落库）
+    → 等待用户通过 IPC (approval.resolve) 决议 → 恢复执行。
 
-    用法:
-        handler = AsyncApprovalHandler()
-        runtime.set_approval_handler(handler)   # 作为 runtime 的审批回调
-        pending = handler.list_pending()        # IPC approval.list
-        handler.resolve(req_id, True)           # IPC approval.resolve
+    daemon 重启后，pending 请求从 SQLite 恢复可见，用户可继续决议
+    （live 任务已随 daemon 丢失，决议只标记状态，需重提执行）。
     """
 
-    def __init__(self):
+    def __init__(self, store: Any = None):
+        if store is None:
+            from control.approval_store import ApprovalStore
+            store = ApprovalStore()
+        self._store = store
         self._pending: dict[str, dict] = {}
         self._futures: dict[str, asyncio.Future] = {}
 
     async def __call__(self, attempt, req, result) -> bool:
-        """作为 runtime 审批处理器：注册请求并等待决议"""
+        """作为 runtime 审批处理器：落库注册请求并等待决议"""
+        # 先持久化（daemon 重启后可见）
+        self._store.save(
+            req_id=req.id,
+            attempt_id=getattr(attempt, "id", ""),
+            action=req.action,
+            target=req.target,
+            risk_level=req.risk_level,
+            context=req.context,
+        )
         future = asyncio.get_event_loop().create_future()
         self._pending[req.id] = {
             "req": req, "attempt": attempt, "result": result,
@@ -43,27 +53,40 @@ class AsyncApprovalHandler:
             self._futures.pop(req.id, None)
 
     def list_pending(self) -> list[dict]:
-        """列出待审批请求"""
-        return [
-            {
-                "id": info["req"].id,
-                "action": info["req"].action,
-                "target": info["req"].target[:100],
-                "risk_level": info["req"].risk_level,
-                "context": info["req"].context[:100],
-            }
-            for info in self._pending.values()
-        ]
+        """列出待审批请求（从持久化存储读取，跨重启可见）"""
+        pending = self._store.list_pending()
+        # 与内存中的 live 请求合并（内存的是最新的）
+        live_ids = {req.id for req in (info["req"] for info in self._pending.values())}
+        seen = {p["id"] for p in pending}
+        for req in self._pending.values():
+            if req["req"].id not in seen:
+                pending.append({
+                    "id": req["req"].id,
+                    "action": req["req"].action,
+                    "target": req["req"].target[:100],
+                    "risk_level": req["req"].risk_level,
+                    "context": req["req"].context[:100],
+                })
+        return pending
 
     def pending_count(self) -> int:
-        return len(self._pending)
+        return self._store.pending_count()
 
     def resolve(self, req_id: str, approved: bool) -> bool:
-        """决议审批请求。返回 False 表示请求不存在。"""
-        future = self._futures.get(req_id)
-        if not future:
+        """决议审批请求。落库标记 + 若有 live 任务则恢复。
+
+        Returns: True=请求存在已处理；False=请求不存在
+        """
+        # 持久化标记（无论是否有 live future）
+        existing = self._store.get(req_id)
+        if existing is None:
             return False
-        future.set_result(approved)
+        self._store.mark_resolved(req_id, "approved" if approved else "rejected")
+
+        # 若有 live 任务（future），恢复它
+        future = self._futures.get(req_id)
+        if future and not future.done():
+            future.set_result(approved)
         return True
 
 
