@@ -43,7 +43,7 @@ postgres = [
 supervisor = "cli.main:cli"
 
 [tool.setuptools.packages.find]
-include = ["core*", "worker*", "adapters*", "scheduler*", "utils*", "config*", "cli*", "web*"]
+include = ["core*", "worker*", "adapters*", "scheduler*", "utils*", "config*", "cli*", "web*", "control*"]
 
 [build-system]
 requires = ["setuptools>=68.0"]

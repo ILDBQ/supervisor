@@ -303,3 +303,91 @@ async def _call_daemon(running, method: str, params: dict):
         return await client.call(method, params)
     finally:
         await client.close()
+
+
+def ensure_daemon() -> dict | None:
+    """确保 daemon 在运行，返回 (port, token) 连接信息。
+
+    未运行时自动拉起后台 daemon。
+    Returns:
+        {"port": int, "token": str}；失败返回 None
+    """
+    from control.daemon import DaemonLock
+
+    lock = DaemonLock()
+    running = lock.is_running()
+    if running:
+        return {"port": running.port, "token": running.token}
+
+    # 自动拉起后台 daemon
+    import subprocess, sys
+    try:
+        creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen(
+            [sys.executable, "-m", "cli.main", "v2", "daemon", "start"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            creationflags=creationflags if creationflags else 0,
+            close_fds=True,
+        )
+    except Exception as e:
+        console.print(f"[red]自动拉起 daemon 失败: {e}[/red]")
+        return None
+
+    # 等待 daemon 就绪（锁文件出现且带端口）
+    import time
+    for _ in range(40):
+        time.sleep(0.25)
+        running = lock.is_running()
+        if running and running.port:
+            return {"port": running.port, "token": running.token}
+    console.print("[red]等待 daemon 就绪超时[/red]")
+    return None
+
+
+def get_daemon_client():
+    """获取已连接并认证的 IPC client；daemon 未运行则拉起"""
+    from control.client import IPCClient
+    info = ensure_daemon()
+    if not info:
+        return None
+    import asyncio
+    return asyncio.run(IPCClient.connect("127.0.0.1", info["port"], info["token"]))
+
+
+def daemon_submit(goal: str, timeout: int = 300) -> dict | None:
+    """经 daemon 提交任务，返回 {task_id}；失败返回 None"""
+    import asyncio
+    info = ensure_daemon()
+    if not info:
+        return None
+    try:
+        return asyncio.run(_call_daemon_from_info(info, "task.submit",
+                          {"goal": goal, "timeout": timeout}))
+    except Exception as e:
+        console.print(f"[red]提交失败: {e}[/red]")
+        return None
+
+
+def daemon_task_status(task_id: str) -> dict | None:
+    """经 daemon 查询任务状态；失败返回 None"""
+    import asyncio
+    info = ensure_daemon()
+    if not info:
+        return None
+    try:
+        return asyncio.run(_call_daemon_from_info(info, "task.status",
+                          {"task_id": task_id}))
+    except Exception as e:
+        console.print(f"[red]查询失败: {e}[/red]")
+        return None
+
+
+async def _call_daemon_from_info(info: dict, method: str, params: dict):
+    """用 dict 形式连接信息调用 daemon（ensure_daemon 返回的）"""
+    from control.client import IPCClient
+    client = await IPCClient.connect("127.0.0.1", info["port"], info["token"])
+    try:
+        return await client.call(method, params)
+    finally:
+        await client.close()

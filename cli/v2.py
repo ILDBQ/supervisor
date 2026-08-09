@@ -54,43 +54,50 @@ v2.add_command(_daemon_group)
 @v2.command()
 @click.argument("goal")
 @click.option("--timeout", "-t", default=300, help="超时秒数")
-def run(goal: str, timeout: int):
-    """运行一个目标"""
-    runtime = _get_v2_runtime()
+@click.option("--watch", "-w", is_flag=True, help="轮询等待完成")
+def run(goal: str, timeout: int, watch: bool):
+    """运行一个目标（经 daemon，跨进程可管理/审批/取消）"""
+    from cli.daemon import daemon_submit, daemon_task_status
 
     console.print(Panel(
         f"[bold]目标:[/bold] {goal[:100]}",
-        title="v2 Run",
+        title="v2 Run (daemon)",
         border_style="cyan",
     ))
 
-    result = asyncio.run(runtime.run(goal, timeout=timeout))
+    result = daemon_submit(goal, timeout)
+    if not result:
+        console.print("[red]提交失败[/red]")
+        return
+    task_id = result["task_id"]
 
-    # 输出结果
-    console.print(f"\n[bold]Task:[/bold] {result.task_id[:8]}")
-    console.print(f"[bold]Status:[/bold] {result.status}")
-    console.print(f"[bold]Duration:[/bold] {result.duration:.1f}s")
-    console.print(f"[bold]Steps:[/bold] {len(result.steps)}")
+    console.print(f"[green]已提交到 daemon:[/green] {task_id[:8]}")
+    console.print(f"  查询:   v2 daemon task-status {task_id[:8]}")
+    console.print(f"  取消:   v2 daemon cancel {task_id[:8]}")
+    console.print(f"  审批:   v2 daemon approvals")
 
-    for step in result.steps:
-        status_style = "green" if step["status"] == "succeeded" else "red"
-        icon = "[OK]" if step["status"] == "succeeded" else "[X]"
-        console.print(f"  {icon} [{status_style}]{step['label']}: {step['status']}[/{status_style}]")
+    if not watch:
+        console.print("[dim]使用 --watch 等待完成[/dim]")
+        return
 
-    console.print(f"\n[bold]Events:[/bold] {len(result.events)}")
+    # 轮询等待完成
+    import time as _time
+    status = ""
+    while True:
+        _time.sleep(1)
+        t = daemon_task_status(task_id)
+        if not t:
+            break
+        if t["status"] != status:
+            status = t["status"]
+            console.print(f"  [{status}] ...")
+        if status in ("ready_for_review", "failed", "cancelled"):
+            console.print(f"\n[bold]最终状态:[/bold] {status}")
+            break
 
-    # 事件表格
-    if result.events:
-        table = Table(box=None, padding=(0, 1))
-        table.add_column("#", style="cyan", width=4)
-        table.add_column("Type", style="yellow", width=20)
-        table.add_column("Data", style="white")
-        for e in result.events[:10]:  # 最多 10 条
-            data_str = str(e.get("data", {}))[:60]
-            table.add_row(str(e["sequence"]), e["event_type"], data_str)
-        console.print(table)
-        if len(result.events) > 10:
-            console.print(f"  ... 还有 {len(result.events) - 10} 条事件")
+        if status in ("ready_for_review", "failed", "cancelled"):
+            console.print(f"\n[bold]最终状态:[/bold] {status}")
+            break
 
 
 @v2.command()
@@ -287,10 +294,26 @@ def reject(task_id: str, reason: str):
 @v2.command()
 @click.argument("task_id")
 def cancel(task_id: str):
-    """取消运行中的任务"""
+    """取消运行中的任务（优先经 daemon，跨进程终止真实进程）"""
+    from control.daemon import DaemonLock
+    from cli.daemon import _call_daemon_from_info
+
+    lock = DaemonLock()
+    running = lock.is_running()
+    if running:
+        try:
+            result = asyncio.run(_call_daemon_from_info(
+                {"port": running.port, "token": running.token},
+                "task.cancel", {"task_id": task_id},
+            ))
+            console.print(f"[green]Task {task_id[:8]} 已取消（daemon 已终止进程）[/green]")
+            return
+        except Exception as e:
+            console.print(f"[yellow]daemon 取消失败，回退本地: {e}[/yellow]")
+
+    # 回退：本地 runtime
     runtime = _get_v2_runtime()
     success = asyncio.run(runtime.cancel_task(task_id))
-
     if success:
         console.print(f"[green]Task {task_id[:8]} 已取消[/green]")
     else:

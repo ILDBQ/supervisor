@@ -34,19 +34,24 @@ class TestDaemonLockAcquire:
         assert i1.token != i2.token  # 每次启动 token 不同
 
     def test_second_acquire_rejected_when_running(self, lock_path):
-        """已有 daemon 在跑（同机活 PID）→ 第二次 acquire 返回 None"""
-        # 用一个活的 PID（当前测试进程自身）模拟已运行的 daemon
-        fake = LockInfo(pid=os.getpid(), token="fake-token",
-                        started_at="2026-01-01T00:00:00", port=8000)
-        with open(lock_path, "w") as f:
-            json.dump(fake.to_dict(), f)
+        """第一个锁持有 OS 锁时，第二个 acquire 必须返回 None"""
+        lock1 = DaemonLock(lock_path)
+        info1 = lock1.acquire(port=8000)
+        assert info1 is not None
 
-        lock = DaemonLock(lock_path)
-        assert lock.is_running() is not None  # 检测到在跑
-        assert lock.acquire() is None  # 拒绝抢占
-        # 锁未被覆盖
-        info = lock.read()
-        assert info.token == "fake-token"
+        # 第二个实例尝试 acquire → OS 锁被 lock1 持有 → 拒绝
+        lock2 = DaemonLock(lock_path)
+        assert lock2.acquire() is None
+        # 锁内容仍是 lock1 的
+        assert lock1.read().token == info1.token
+
+        lock1.release()
+        # 释放后第三个能获取
+        lock3 = DaemonLock(lock_path)
+        info3 = lock3.acquire(port=8001)
+        assert info3 is not None
+        assert info3.token != info1.token
+        lock3.release()
 
     def test_stale_lock_taken_over(self, lock_path):
         """残留锁（PID 已死）→ 新 daemon 接管"""
@@ -88,8 +93,10 @@ class TestDaemonLockQuery:
         assert lock.is_running() is None
 
     def test_read_parses(self, lock_path):
+        from pathlib import Path
+        info_path = Path(lock_path).with_suffix(".info")
         fake = LockInfo(pid=os.getpid(), token="abc", started_at="x", port=8000)
-        with open(lock_path, "w") as f:
+        with open(info_path, "w") as f:
             json.dump(fake.to_dict(), f)
         lock = DaemonLock(lock_path)
         info = lock.read()

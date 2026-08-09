@@ -341,7 +341,7 @@ class TestDaemonLifecycle:
         )
 
     def _read_lock(self, tmp_home: str) -> dict | None:
-        lock_file = os.path.join(tmp_home, ".supervisor", "v2", "control.lock")
+        lock_file = os.path.join(tmp_home, ".supervisor", "v2", "control.info")
         if not os.path.exists(lock_file):
             return None
         return json.loads(open(lock_file).read())
