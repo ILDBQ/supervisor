@@ -9,6 +9,8 @@ from control.protocol import make_request, make_response
 from control.server import ControlServer
 from control.client import IPCClient, IPCError
 from control.handlers import register_runtime_handlers
+from adapters.base import BaseAdapter, TaskResult
+from core.task import Task
 
 
 class TestProtocol:
@@ -120,6 +122,100 @@ class TestTaskViaIPC:
         client = await IPCClient.connect("127.0.0.1", port, "t2-token")
         with pytest.raises(IPCError, match="不存在"):
             await client.call("task.status", {"task_id": "nonexistent"})
+        await client.close()
+
+
+class SlowCancelAdapter(BaseAdapter):
+    """模拟慢 Agent — 真实 spawn sleep 60，可被 cancel 杀进程"""
+
+    name = "slow_cancel"
+
+    def __init__(self):
+        super().__init__()
+
+    async def run(self, task: Task) -> TaskResult:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", "import time; time.sleep(60)",
+        )
+        self._track_process(task.id, proc)
+        await proc.wait()
+        return TaskResult(success=True, output="done")
+
+    async def cancel(self, task_id: str) -> bool:
+        proc = self._processes.pop(task_id, None)
+        if not proc:
+            return False
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except Exception:
+            pass
+        return True
+
+
+class TestCancelViaIPC:
+    """切片3：跨进程 cancel 真实终止进程"""
+
+    @pytest.fixture
+    async def server_slow(self):
+        """in-process server + 慢 adapter 的 runtime"""
+        import tempfile as _tf
+        from core.v2.runtime import V2Runtime
+        from core.v2.agent_router import AgentRouter
+
+        with _tf.TemporaryDirectory() as tmp:
+            router = AgentRouter()
+            adapter = SlowCancelAdapter()
+            router._adapters = {
+                "slow_cancel": {
+                    "instance": adapter, "name": "slow_cancel",
+                    "display_name": "Slow Cancel", "capabilities": ["general"],
+                    "timeout": 600,
+                }
+            }
+            runtime = V2Runtime(v2_dir=tmp, router=router)
+            srv = ControlServer(token="c3-token", port=0)
+            register_runtime_handlers(srv, runtime)
+            port = await srv.start()
+            yield srv, port, runtime, adapter
+            await srv.stop()
+
+    @pytest.mark.asyncio
+    async def test_cross_process_cancel_kills_process(self, server_slow):
+        """提交慢任务 → cancel → 进程被终止 + 状态 CANCELLED"""
+        srv, port, runtime, adapter = server_slow
+        client = await IPCClient.connect("127.0.0.1", port, "c3-token")
+
+        # 提交慢任务
+        task_id = (await client.call("task.submit", {"goal": "慢任务", "timeout": 60}))["task_id"]
+        assert task_id
+
+        # 等待子进程真正启动
+        await asyncio.sleep(0.8)
+        assert len(adapter._processes) == 1, "慢任务的子进程应已启动"
+
+        # 跨进程 cancel
+        result = await client.call("task.cancel", {"task_id": task_id})
+        assert result["cancelled"] is True
+
+        # 验证：进程注册表清空（进程被杀了）
+        assert len(adapter._processes) == 0, f"cancel 后仍有进程: {adapter._processes}"
+
+        # 验证：状态 CANCELLED
+        status = await client.call("task.status", {"task_id": task_id})
+        assert status["status"] == "cancelled"
+
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_cancel_nonexistent(self, server_slow):
+        srv, port, runtime, adapter = server_slow
+        client = await IPCClient.connect("127.0.0.1", port, "c3-token")
+        with pytest.raises(IPCError):
+            await client.call("task.cancel", {"task_id": "nonexistent"})
         await client.close()
 
 

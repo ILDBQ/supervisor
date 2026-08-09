@@ -194,8 +194,17 @@ class V2Runtime:
     async def cancel_task(self, task_id: str) -> bool:
         """取消运行中的任务
 
-        优先级：先终止后台 asyncio 任务，再更新持久化状态。
+        顺序：先杀 Agent 子进程 → 再取消后台 asyncio 任务 → 更新状态。
+        确保跨进程 cancel 真实终止进程，而非只改状态。
         """
+        # 1. 先终止 Agent 子进程（防止 asyncio 取消后子进程变孤儿）
+        if hasattr(self._router, "cancel_current"):
+            try:
+                await self._router.cancel_current()
+            except Exception:
+                pass
+
+        # 2. 取消后台 asyncio 任务
         running = self._running.get(task_id)
         if running:
             running.cancel()
@@ -205,7 +214,7 @@ class V2Runtime:
                 pass
             self._running.pop(task_id, None)
 
-        # 更新状态
+        # 3. 更新状态
         task = self._tasks.get(task_id) or self.load_task(task_id)
         if task:
             if task.status not in (TaskStatus.ACCEPTED, TaskStatus.FAILED, TaskStatus.CANCELLED):

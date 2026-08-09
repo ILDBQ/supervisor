@@ -71,6 +71,7 @@ class AgentRouter:
 
     def __init__(self):
         self._adapters: dict[str, Any] = {}
+        self._active_cancel: Any = None  # 当前执行的可取消句柄
         self._performance_history: dict[str, list[bool]] = {}
         self._load_adapters()
 
@@ -233,6 +234,23 @@ class AgentRouter:
             tier=tier.value,
         )
 
+    async def cancel_current(self) -> bool:
+        """取消当前正在执行的 Agent 子进程（供跨进程 cancel）
+
+        Returns:
+            True 表示有进程被终止；False 表示无活动进程
+        """
+        cancel_fn = self._active_cancel
+        if cancel_fn is None:
+            return False
+        try:
+            result = cancel_fn()
+            if asyncio.iscoroutine(result):
+                await result
+            return True
+        except Exception:
+            return False
+
     async def _try_execute(
         self, agent_name: str, goal: str, timeout: int, task=None
     ) -> AgentResult:
@@ -261,7 +279,15 @@ class AgentRouter:
                 if task is None:
                     from core.task import Task as _Task
                     task = _Task(prompt=goal)
-                task_result = await adapter.run(task)
+                # 注册可取消句柄（供跨进程 cancel 杀子进程）
+                self._active_cancel = (
+                    lambda aid=task.id: adapter.cancel(aid)
+                    if hasattr(adapter, "cancel") else None
+                )
+                try:
+                    task_result = await adapter.run(task)
+                finally:
+                    self._active_cancel = None
                 success = task_result.success
                 output = task_result.output
                 error = task_result.error

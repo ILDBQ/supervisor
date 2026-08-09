@@ -46,8 +46,19 @@ def register_runtime_handlers(server, runtime, stop_event: asyncio.Event | None 
         limit = int(params.get("limit", 50))
         return [t.to_dict() for t in runtime.search_tasks(limit=limit)]
 
+    # 取消（切片3）
+    async def handle_cancel(params):
+        task_id = params.get("task_id", "")
+        if not task_id:
+            raise ValueError("task_id 不能为空")
+        cancelled = await runtime.cancel_task(task_id)
+        if not cancelled:
+            raise ValueError(f"任务不存在或未在运行: {task_id}")
+        return {"cancelled": True, "task_id": task_id}
+
     server.register("ping", handle_ping)
     server.register("daemon.shutdown", handle_shutdown)
     server.register("task.submit", handle_submit)
     server.register("task.status", handle_status)
     server.register("task.list", handle_list)
+    server.register("task.cancel", handle_cancel)

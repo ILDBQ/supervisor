@@ -150,6 +150,29 @@ def task_status(task_id: str):
         console.print(f"[red]查询失败: {e}[/red]")
 
 
+@daemon.command()
+@click.argument("task_id")
+def cancel(task_id: str):
+    """跨进程取消任务（终止真实进程）"""
+    from control.daemon import DaemonLock
+    from control.client import IPCClient, IPCError
+
+    lock = DaemonLock()
+    running = lock.is_running()
+    if not running:
+        console.print("[red]daemon 未在运行[/red]")
+        return
+
+    try:
+        result = asyncio.run(_call_daemon(
+            running, "task.cancel", {"task_id": task_id}
+        ))
+        console.print(f"[green]任务已取消:[/green] {result['task_id']}")
+        console.print("[dim]进程已终止，状态已置 CANCELLED[/dim]")
+    except IPCError as e:
+        console.print(f"[red]取消失败: {e}[/red]")
+
+
 # ── 内部 ──────────────────────────────────────────
 
 async def _run_daemon(lock, info, port: int) -> None:
