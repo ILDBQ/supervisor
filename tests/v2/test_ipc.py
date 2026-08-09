@@ -219,6 +219,116 @@ class TestCancelViaIPC:
         await client.close()
 
 
+class TestAsyncApproval:
+    """切片5：跨会话异步审批"""
+
+    @pytest.fixture
+    async def server_approval(self):
+        """in-process server + AsyncApprovalHandler + MockRuntime"""
+        import tempfile as _tf
+        from core.v2.runtime import V2Runtime
+        from tests.v2.conftest import MockRouter
+        from control.handlers import AsyncApprovalHandler, register_approval_handlers
+
+        with _tf.TemporaryDirectory() as tmp:
+            runtime = V2Runtime(v2_dir=tmp, router=MockRouter(success=True, output="mock"))
+            handler = AsyncApprovalHandler()
+            runtime.set_approval_handler(handler)
+
+            srv = ControlServer(token="a5-token", port=0)
+            register_runtime_handlers(srv, runtime)
+            register_approval_handlers(srv, handler)
+            port = await srv.start()
+            yield srv, port, runtime, handler
+            await srv.stop()
+
+    @pytest.mark.asyncio
+    async def test_dangerous_task_waits_for_approval(self, server_approval):
+        """危险任务应挂起并出现在 approval.list"""
+        srv, port, runtime, handler = server_approval
+        client = await IPCClient.connect("127.0.0.1", port, "a5-token")
+
+        task_id = (await client.call("task.submit", {"goal": "sudo rm -rf /etc 清理配置", "timeout": 10}))["task_id"]
+
+        # 等待审批请求出现（后台任务走到审批点）
+        pending = []
+        for _ in range(40):
+            result = await client.call("approval.list", {})
+            pending = result.get("pending", [])
+            if pending:
+                break
+            await asyncio.sleep(0.1)
+        assert pending, "危险任务应产生待审批请求"
+
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_resolve_approves_and_task_resumes(self, server_approval):
+        """逐个 approve 所有审批请求，任务应恢复执行并完成"""
+        srv, port, runtime, handler = server_approval
+        client = await IPCClient.connect("127.0.0.1", port, "a5-token")
+
+        task_id = (await client.call("task.submit", {"goal": "sudo rm -rf /etc 清理配置", "timeout": 10}))["task_id"]
+
+        # 循环批完所有 pending 审批（每个 step 可能都触发审批）
+        approved_count = 0
+        for _ in range(20):
+            result = await client.call("approval.list", {})
+            pending = result.get("pending", [])
+            if not pending:
+                # 无 pending → 检查任务是否已完成
+                status = (await client.call("task.status", {"task_id": task_id}))["status"]
+                if status in ("ready_for_review", "failed"):
+                    break
+                await asyncio.sleep(0.1)
+                continue
+            # 批当前第一个 pending
+            req_id = pending[0]["id"]
+            r = await client.call("approval.resolve", {"req_id": req_id, "approved": True})
+            assert r["resolved"] is True
+            approved_count += 1
+            await asyncio.sleep(0.1)
+
+        # 最终状态应为 ready_for_review
+        status = (await client.call("task.status", {"task_id": task_id}))["status"]
+        assert status == "ready_for_review", f"批准后任务应完成，实际 {status}（批了 {approved_count} 次）"
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_resolve_reject_blocks(self, server_approval):
+        """reject 所有审批 → 任务应被阻断（failed）"""
+        srv, port, runtime, handler = server_approval
+        client = await IPCClient.connect("127.0.0.1", port, "a5-token")
+
+        task_id = (await client.call("task.submit", {"goal": "sudo rm -rf /etc 清理配置", "timeout": 10}))["task_id"]
+
+        # 循环拒绝所有 pending 审批
+        rejected = 0
+        for _ in range(20):
+            result = await client.call("approval.list", {})
+            pending = result.get("pending", [])
+            if not pending:
+                break
+            await client.call("approval.resolve", {"req_id": pending[0]["id"], "approved": False})
+            rejected += 1
+            await asyncio.sleep(0.1)
+
+        # 所有审批被拒 → 任务失败
+        assert rejected >= 1, "应有审批请求被拒绝"
+        status = (await client.call("task.status", {"task_id": task_id}))["status"]
+        assert status == "failed", f"拒绝后任务应失败，实际 {status}"
+
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_resolve_unknown_req(self, server_approval):
+        srv, port, runtime, handler = server_approval
+        client = await IPCClient.connect("127.0.0.1", port, "a5-token")
+        with pytest.raises(IPCError, match="不存在"):
+            await client.call("approval.resolve", {"req_id": "nonexistent", "approved": True})
+        await client.close()
+
+
 class TestDaemonLifecycle:
     """通过子进程验证 daemon start → ping → stop"""
 

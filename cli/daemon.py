@@ -173,12 +173,84 @@ def cancel(task_id: str):
         console.print(f"[red]取消失败: {e}[/red]")
 
 
+@daemon.command()
+def approvals():
+    """列出待审批请求（跨会话）"""
+    from control.daemon import DaemonLock
+    from control.client import IPCClient, IPCError
+
+    lock = DaemonLock()
+    running = lock.is_running()
+    if not running:
+        console.print("[red]daemon 未在运行[/red]")
+        return
+
+    try:
+        result = asyncio.run(_call_daemon(running, "approval.list", {}))
+        pending = result.get("pending", [])
+        if not pending:
+            console.print("[yellow]暂无待审批请求[/yellow]")
+            return
+        from rich.table import Table
+        table = Table(title=f"待审批 ({len(pending)} 项)")
+        table.add_column("ID", style="cyan")
+        table.add_column("Risk", style="yellow")
+        table.add_column("Action", style="white")
+        table.add_column("Target", style="dim")
+        for p in pending:
+            table.add_row(p["id"], p["risk_level"], p["action"], p["target"][:50])
+        console.print(table)
+        console.print("\n使用 `v2 daemon approve <id>` 或 `v2 daemon reject <id>`")
+    except IPCError as e:
+        console.print(f"[red]查询失败: {e}[/red]")
+
+
+@daemon.command()
+@click.argument("req_id")
+def approve(req_id: str):
+    """批准审批请求"""
+    from control.daemon import DaemonLock
+    from control.client import IPCClient, IPCError
+    _resolve_approval(req_id, approved=True)
+
+
+@daemon.command()
+@click.argument("req_id")
+def reject(req_id: str):
+    """拒绝审批请求"""
+    from control.daemon import DaemonLock
+    from control.client import IPCClient, IPCError
+    _resolve_approval(req_id, approved=False)
+
+
+def _resolve_approval(req_id: str, approved: bool):
+    from control.daemon import DaemonLock
+    from control.client import IPCClient, IPCError
+
+    lock = DaemonLock()
+    running = lock.is_running()
+    if not running:
+        console.print("[red]daemon 未在运行[/red]")
+        return
+
+    try:
+        result = asyncio.run(_call_daemon(
+            running, "approval.resolve",
+            {"req_id": req_id, "approved": approved},
+        ))
+        action = "已批准" if approved else "已拒绝"
+        console.print(f"[green]审批 {action}:[/green] {result['req_id']}")
+    except IPCError as e:
+        console.print(f"[red]决议失败: {e}[/red]")
+
+
 # ── 内部 ──────────────────────────────────────────
 
 async def _run_daemon(lock, info, port: int) -> None:
-    """daemon 主循环（切片4: + scheduler 常驻）"""
+    """daemon 主循环（切片5: + 跨会话异步审批）"""
     from control.server import ControlServer
-    from control.handlers import register_runtime_handlers
+    from control.handlers import register_runtime_handlers, register_approval_handlers
+    from control.handlers import AsyncApprovalHandler
     from core.v2.runtime import V2Runtime
     from core.v2.scheduler import V2Scheduler
 
@@ -186,12 +258,16 @@ async def _run_daemon(lock, info, port: int) -> None:
     runtime = V2Runtime()
     stop_event = asyncio.Event()
 
+    # 异步审批：任务遇危险操作 → 注册请求 → 等待 IPC 决议
+    approval_handler = AsyncApprovalHandler()
+    runtime.set_approval_handler(approval_handler)
+
     register_runtime_handlers(server, runtime, stop_event)
+    register_approval_handlers(server, approval_handler)
 
     # 调度器：常驻 tick，submit 走 runtime
     scheduler = V2Scheduler(submit=runtime.submit)
 
-    # 调度 IPC（切片4）
     def handle_schedule_list(params):
         return [{
             "id": s.id, "prompt": s.prompt[:50], "schedule": s.schedule,

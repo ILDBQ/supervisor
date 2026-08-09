@@ -94,6 +94,8 @@ class V2Runtime:
         task.plan_id = plan.id
         task.transition(TaskStatus.READY)
         task.transition(TaskStatus.RUNNING)
+        # 立即落库：执行中/等待审批时持久化状态可见（而非 DRAFT）
+        self.save_state(task)
 
         # 3. 执行 Step
         step_results = await self._execute_steps(plan, task, timeout, tier)
