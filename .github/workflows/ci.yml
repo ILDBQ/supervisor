@@ -101,3 +101,22 @@ jobs:
             fi
           done
           echo "取消测试连续 20 次全部通过，无挂起"
+
+  # 发布包冒烟：构建 wheel → 干净 venv 安装 → 验证（不依赖源码目录）
+  wheel-smoke:
+    name: wheel build + clean venv smoke
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install build dep
+        run: python -m pip install --upgrade pip
+
+      - name: Build wheel + clean venv smoke
+        run: python scripts/build_smoke.py
