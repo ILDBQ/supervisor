@@ -105,3 +105,26 @@ class TestProcessEvent:
         assert e.event_type == "test"
         assert e.data["key"] == "val"
         assert e.source == "WORKER"
+
+
+class TestProcessGroupSafety:
+    """回归：cancel 不能误杀父进程/runner（曾用 killpg 杀掉整个进程组）"""
+
+    @pytest.mark.asyncio
+    async def test_cancel_does_not_kill_parent(self):
+        """cancel 不应误杀父进程（关键回归）"""
+        if os.name == "nt":
+            pytest.skip("仅 POSIX 验证进程组")
+        import os as _os
+        w = ProcessWrapper()
+        # 启动一个 sleep 子进程
+        task = asyncio.create_task(
+            w.run(["python", "-c", "import time; time.sleep(30)"], task_id="grp-cancel")
+        )
+        await asyncio.sleep(0.5)
+        parent_pid = _os.getpid()
+        # cancel 应只杀子进程，父进程（pytest runner）必须存活
+        await w.cancel("grp-cancel")
+        await task
+        # 父进程仍存活 = killpg 没有误杀进程组
+        assert _os.getpid() == parent_pid

@@ -46,13 +46,14 @@ def main():
         print(f"\n[OK] wheel: {wheels[0].name}")
 
         print("\n" + "=" * 60)
-        print("2. 创建干净 venv（继承全局依赖，只装 supervisor wheel）")
+        print("2. 创建干净 venv，安装 wheel（含依赖 — 真实发布安装测试）")
         print("=" * 60)
-        run([sys.executable, "-m", "venv", "--system-site-packages", str(venv_dir)])
+        run([sys.executable, "-m", "venv", str(venv_dir)])
         venv_python = str(venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
         venv_pip = str(venv_dir / ("Scripts/pip.exe" if os.name == "nt" else "bin/pip"))
 
-        run([venv_pip, "install", "--no-deps", str(wheels[0])])
+        # 带依赖安装 wheel（CI 无 system-site-packages 继承，必须装 deps）
+        run([venv_pip, "install", str(wheels[0])])
 
         print("\n" + "=" * 60)
         print("3. 验证 wheel 含关键模块（control* / core.v2*）")

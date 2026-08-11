@@ -100,12 +100,15 @@ class ProcessWrapper:
 
         try:
             exec_args = self.resolve_exec_args(args)
+            # start_new_session=True：子进程成为独立进程组/会话领导，
+            # 使 cancel 的 killpg 只杀子进程组，不误杀 runner/父进程
             proc = await asyncio.create_subprocess_exec(
                 *exec_args,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=cwd,
                 env=env,
+                start_new_session=True,
             )
             self._processes[task_id] = proc
 
