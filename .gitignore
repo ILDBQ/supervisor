@@ -28,3 +28,8 @@ current_time.py
 test_cancel.py
 test_notify.py
 test_web.py
+
+# 构建产物
+build/
+dist/
+*.egg-info/
