@@ -371,14 +371,21 @@ class RestrictedExecutor:
     ) -> ExecutorResult:
         """POSIX: 子进程隔离（安全 kill，不用 killpg 避免误杀进程组）"""
         start = time.time()
-        proc = await asyncio.create_subprocess_exec(
-            *command,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=cwd or os.getcwd(),
-            env=env,
-            start_new_session=True,
-        )
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *command,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=cwd or os.getcwd(),
+                env=env,
+                start_new_session=True,
+            )
+        except FileNotFoundError:
+            # 命令不存在 → 优雅失败（与 Windows 路径一致）
+            return ExecutorResult(
+                success=False, reason=f"命令不存在: {command[0]}",
+                duration=time.time() - start,
+            )
         self._procs[task_id] = proc
         try:
             stdout, stderr = await asyncio.wait_for(
